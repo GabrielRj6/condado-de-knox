@@ -40,7 +40,23 @@ import {
   collectGridCellsAlongRay,
   classifyCoverMaterial,
   computePenetrationStep,
-  createHostPvpAuthority
+  createHostPvpAuthority,
+  validateRigBoneMap,
+  intersectSegmentSphere,
+  intersectSegmentCapsule,
+  buildHumanoidHitboxCapsules,
+  resolveSegmentHitboxes,
+  evaluateBallisticPointAtDist,
+  computeBallisticTrajectorySegments,
+  createLagCompensationBuffer,
+  ARMOR_CATALOG,
+  getArmorDef,
+  computeArmorDamage,
+  computeArmorWeightEffects,
+  classifyZombieObstacleAtPoint,
+  computeStairwellSlabLayout,
+  computeEntitySupportedFloorY,
+  selectZombieVerticalWaypoint
 } from '../public/js/tactical-logic.js';
 
 test('team-only map visibility hides players without team or on different teams', () => {
@@ -617,4 +633,506 @@ test('createHostPvpAuthority enforces sender identity, friendly fire, shotId ded
   assert.equal(snipTooFast.reason, 'fire_rate_exceeded');
 });
 
+// ============================================================================
+// ATUALIZAÇÃO 7 — FASE 2: TESTES DE BALÍSTICA, HITBOXES EM CÁPSULAS E LAG COMP
+// ============================================================================
 
+function makeStandingBones(baseX = 0, baseY = 0, baseZ = 0, scale = 1.0) {
+  const s = scale;
+  return {
+    hips:      { x: baseX, y: baseY + 0.92 * s, z: baseZ },
+    abdomen:   { x: baseX, y: baseY + 1.06 * s, z: baseZ },
+    chest:     { x: baseX, y: baseY + 1.32 * s, z: baseZ },
+    neck:      { x: baseX, y: baseY + 1.48 * s, z: baseZ },
+    head:      { x: baseX, y: baseY + 1.60 * s, z: baseZ },
+    upperArmL: { x: baseX - 0.22 * s, y: baseY + 1.38 * s, z: baseZ },
+    lowerArmL: { x: baseX - 0.24 * s, y: baseY + 1.12 * s, z: baseZ },
+    leftHand:  { x: baseX - 0.24 * s, y: baseY + 0.88 * s, z: baseZ },
+    upperArmR: { x: baseX + 0.22 * s, y: baseY + 1.38 * s, z: baseZ },
+    lowerArmR: { x: baseX + 0.24 * s, y: baseY + 1.12 * s, z: baseZ },
+    rightHand: { x: baseX + 0.24 * s, y: baseY + 0.88 * s, z: baseZ },
+    upperLegL: { x: baseX - 0.10 * s, y: baseY + 0.88 * s, z: baseZ },
+    lowerLegL: { x: baseX - 0.10 * s, y: baseY + 0.46 * s, z: baseZ },
+    footL:     { x: baseX - 0.10 * s, y: baseY + 0.04 * s, z: baseZ },
+    upperLegR: { x: baseX + 0.10 * s, y: baseY + 0.88 * s, z: baseZ },
+    lowerLegR: { x: baseX + 0.10 * s, y: baseY + 0.46 * s, z: baseZ },
+    footR:     { x: baseX + 0.10 * s, y: baseY + 0.04 * s, z: baseZ }
+  };
+}
+
+test('Fase 2: head center and grazing edge shots hit head capsule accurately', () => {
+  const bones = makeStandingBones(0, 0, -20, 1.0);
+  const caps = buildHumanoidHitboxCapsules(bones, { scale: 1.0 });
+  const headCap = caps.find((c) => c.zone === 'head');
+  assert.ok(headCap, 'head capsule must exist');
+
+  const headMidY = (headCap.p0.y + headCap.p1.y) * 0.5;
+  // Center headshot
+  const centerHit = resolveSegmentHitboxes(
+    { x: 0, y: headMidY, z: 0 },
+    { x: 0, y: headMidY, z: -40 },
+    caps
+  );
+  assert.ok(centerHit);
+  assert.equal(centerHit.zone, 'head');
+
+  // Grazing edge headshot (92% of head radius)
+  const edgeX = headCap.radius * 0.92;
+  const edgeHit = resolveSegmentHitboxes(
+    { x: edgeX, y: headMidY, z: 0 },
+    { x: edgeX, y: headMidY, z: -40 },
+    caps
+  );
+  assert.ok(edgeHit, 'grazing edge inside head radius must register as head');
+  assert.equal(edgeHit.zone, 'head');
+
+  // Outside head radius (125%) must miss
+  const missX = headCap.radius * 1.25;
+  const missHit = resolveSegmentHitboxes(
+    { x: missX, y: headMidY, z: 0 },
+    { x: missX, y: headMidY, z: -40 },
+    caps
+  );
+  assert.equal(missHit, null, 'shot outside head radius must miss');
+});
+
+test('Fase 2: crouching and prone/crawling targets follow actual bone positions instead of fixed standing height', () => {
+  // Crouched target (head lowered from ~1.60m to ~1.12m)
+  const crouchBones = makeStandingBones(0, 0, -15, 1.0);
+  crouchBones.hips.y = 0.58;
+  crouchBones.abdomen.y = 0.72;
+  crouchBones.chest.y = 0.94;
+  crouchBones.neck.y = 1.04;
+  crouchBones.head.y = 1.12;
+  const crouchCaps = buildHumanoidHitboxCapsules(crouchBones, { scale: 1.0 });
+
+  // Shot at old standing head height (1.68m) must MISS crouched target
+  const missHigh = resolveSegmentHitboxes({ x: 0, y: 1.68, z: 0 }, { x: 0, y: 1.68, z: -30 }, crouchCaps);
+  assert.equal(missHigh, null);
+  // Shot at crouched head bone height (~1.20m) MUST hit head
+  const hitCrouch = resolveSegmentHitboxes({ x: 0, y: 1.20, z: 0 }, { x: 0, y: 1.20, z: -30 }, crouchCaps);
+  assert.ok(hitCrouch);
+  assert.equal(hitCrouch.zone, 'head');
+
+  // Prone / crawling zombie lying horizontally along -Z at y ~ 0.22m
+  const proneBones = {
+    hips:      { x: 0, y: 0.20, z: -15.0 },
+    abdomen:   { x: 0, y: 0.21, z: -14.8 },
+    chest:     { x: 0, y: 0.24, z: -14.5 },
+    neck:      { x: 0, y: 0.27, z: -14.32 },
+    head:      { x: 0, y: 0.30, z: -14.15 },
+    upperArmL: { x: -0.20, y: 0.22, z: -14.48 },
+    lowerArmL: { x: -0.24, y: 0.14, z: -14.20 },
+    upperArmR: { x: 0.20, y: 0.22, z: -14.48 },
+    lowerArmR: { x: 0.24, y: 0.14, z: -14.20 },
+    upperLegL: { x: -0.10, y: 0.18, z: -15.10 },
+    lowerLegL: { x: -0.10, y: 0.14, z: -15.55 },
+    upperLegR: { x: 0.10, y: 0.18, z: -15.10 },
+    lowerLegR: { x: 0.10, y: 0.14, z: -15.55 }
+  };
+  const proneCaps = buildHumanoidHitboxCapsules(proneBones, { scale: 0.95, isZombie: true });
+  const proneHeadHit = resolveSegmentHitboxes({ x: 0, y: 0.36, z: 0 }, { x: 0, y: 0.36, z: -20 }, proneCaps);
+  assert.ok(proneHeadHit, 'crawling zombie head on ground must be hit');
+  assert.equal(proneHeadHit.zone, 'head');
+});
+
+test('Fase 2: every zombie variant scale (walker, runner, brute, giant) scales capsules accurately', () => {
+  const variants = [
+    { name: 'runner', scale: 0.94, archetype: 1 },
+    { name: 'walker', scale: 0.95, archetype: 0 },
+    { name: 'brute',  scale: 1.04, archetype: 2 },
+    { name: 'giant',  scale: 1.55, archetype: 2 }
+  ];
+  let prevHeadY = 0;
+  for (const v of variants) {
+    const bones = makeStandingBones(0, 0, -25, v.scale);
+    const caps = buildHumanoidHitboxCapsules(bones, { scale: v.scale, archetype: v.archetype, isZombie: true });
+    const head = caps.find((c) => c.zone === 'head');
+    assert.ok(head, `head capsule for ${v.name}`);
+    const cy = (head.p0.y + head.p1.y) * 0.5;
+    assert.ok(cy > prevHeadY, `${v.name} head height should increase with scale`);
+    prevHeadY = cy;
+    const hit = resolveSegmentHitboxes({ x: 0, y: cy, z: 0 }, { x: 0, y: cy, z: -40 }, caps);
+    assert.ok(hit && hit.zone === 'head', `headshot must register for ${v.name} (scale=${v.scale})`);
+  }
+});
+
+test('Fase 2: fast bullet crossing a thin target in a long frame still hits via segment intersection', () => {
+  // Simulates 900 m/s bullet during a 100ms stutter frame -> 90m segment crossing a 6.8cm radius neck at z=-45m
+  const hit = intersectSegmentCapsule(
+    0, 1.48, 0,
+    0, 1.48, -90,
+    0, 1.40, -45,
+    0, 1.55, -45,
+    0.068
+  );
+  assert.ok(hit, '90m bullet segment must NOT tunnel through thin 6.8cm target');
+  assert.ok(Math.abs(hit.dist - (45 - 0.068)) < 0.02, `expected impact near 44.93m, got ${hit.dist}`);
+});
+
+test('Fase 2: 10m, 100m, and 300m ballistic trajectories align with reticle at zeroing distance', () => {
+  const origin = { x: 0, y: 1.65, z: 0 };
+  const dir = { x: 0, y: 0, z: -1 };
+  const v = 900;
+
+  // Zeroed at 100m: exact 0.0m vertical error at 100m, near-zero at 10m, clear drop at 300m
+  const p10 = evaluateBallisticPointAtDist(origin, dir, 10, 100, v);
+  const p100 = evaluateBallisticPointAtDist(origin, dir, 100, 100, v);
+  const p300_z100 = evaluateBallisticPointAtDist(origin, dir, 300, 100, v);
+  assert.ok(Math.abs(p10.dropY) < 0.01, `at 10m zeroed 100m drop should be tiny (${p10.dropY})`);
+  assert.ok(Math.abs(p100.dropY) < 1e-6, `at 100m zeroed 100m drop must be 0 (${p100.dropY})`);
+  assert.ok(p300_z100.dropY < -0.30, `at 300m zeroed 100m bullet must drop (${p300_z100.dropY})`);
+
+  // Zeroed at 300m: exact 0.0m vertical error at 300m and hits head capsule at 300m!
+  const p300_z300 = evaluateBallisticPointAtDist(origin, dir, 300, 300, v);
+  assert.ok(Math.abs(p300_z300.dropY) < 1e-6, `at 300m zeroed 300m drop must be 0 (${p300_z300.dropY})`);
+
+  const farBones = makeStandingBones(0, 0, -300, 1.0);
+  const farCaps = buildHumanoidHitboxCapsules(farBones, { scale: 1.0 });
+  const headCap = farCaps.find((c) => c.zone === 'head');
+  const headY = (headCap.p0.y + headCap.p1.y) * 0.5;
+  const segs = computeBallisticTrajectorySegments(
+    { x: 0, y: headY, z: 0 },
+    { x: 0, y: 0, z: -1 },
+    { maxRange: 340, zeroingM: 300, muzzleVelocity: v, stepM: 25 }
+  );
+  let hitHeadAt300 = null;
+  for (const s of segs) {
+    const h = resolveSegmentHitboxes(s.start, s.end, farCaps);
+    if (h) { hitHeadAt300 = h; break; }
+  }
+  assert.ok(hitHeadAt300 && hitHeadAt300.zone === 'head', 'zeroed 300m trajectory must headshot target at 300m');
+});
+
+test('Fase 2: validateRigBoneMap flags missing bones explicitly and lag compensation rewinds target pos', () => {
+  const okVal = validateRigBoneMap(makeStandingBones(), 'swat');
+  assert.equal(okVal.valid, true);
+  assert.equal(okVal.missing.length, 0);
+
+  const badVal = validateRigBoneMap({ head: null, chest: {} }, 'broken_rig');
+  assert.equal(badVal.valid, false);
+  assert.ok(badVal.missing.includes('head'));
+  assert.ok(badVal.missing.includes('upperLegL'));
+
+  // Lag compensation buffer + Host PvP authority
+  const lagBuf = createLagCompensationBuffer({ maxAgeMs: 500 });
+  lagBuf.record('pB', { x: 50, y: 0, z: 0 }, 1000);
+  lagBuf.record('pB', { x: 100, y: 0, z: 0 }, 1100);
+  lagBuf.record('pB', { x: 150, y: 0, z: 0 }, 1200);
+  const midPos = lagBuf.sampleAt('pB', 1150);
+  assert.ok(Math.abs(midPos.x - 125) < 0.01);
+
+  const auth = createHostPvpAuthority({ pistol: { dmg: 30, delay: 0.15, range: 60 } }, { maxLagCompMs: 250 });
+  // Target is now at x=150 (out of 60m range), but 180ms ago at shotAtMs=1020 it was at x=60 (in range!)
+  const verdict = auth.validateHit(
+    { shotId: 's1', shotGroupId: 'g1', attackerId: 'pA', targetId: 'pB', weaponId: 'pistol', zone: 'head', dmg: 90, shotAtMs: 1020 },
+    {
+      senderPlayerId: 'pA',
+      attackerState: { dead: false, teamId: 'a', pos: { x: 0, y: 0, z: 0 } },
+      targetState: { dead: false, teamId: 'b', pos: { x: 150, y: 0, z: 0 } },
+      lagCompBuffer: lagBuf,
+      nowMs: 1200
+    }
+  );
+  assert.equal(verdict.ok, true, 'Host lag compensation should accept hit valid 180ms ago');
+  assert.equal(verdict.lagCompUsedMs, 180);
+});
+
+test('Fase 3: ARMOR_CATALOG has all 6 items and protects only covered zones (never neck, arms, or legs)', () => {
+  const ids = ['helmet_lv1', 'helmet_lv2', 'helmet_lv3', 'vest_lv1', 'vest_lv2', 'vest_lv3'];
+  for (const id of ids) {
+    assert.ok(getArmorDef(id), `expected armor catalog entry for ${id}`);
+  }
+  const helmet = { id: 'helmet_lv3', durability: 150, maxDurability: 150 };
+  const vestLv1 = { id: 'vest_lv1', durability: 80, maxDurability: 80 };
+  const vestLv3 = { id: 'vest_lv3', durability: 200, maxDurability: 200 };
+
+  // Unprotected zones take 100% damage and zero armor wear
+  for (const z of ['neck', 'leftArm', 'rightArm', 'leftLeg', 'rightLeg', 'limb']) {
+    const r = computeArmorDamage({ rawDamage: 60, hitZone: z, helmet, vest: vestLv3, weaponId: 'tactical_pistol', ammoType: '9mm' });
+    assert.equal(r.finalDamage, 60, `zone ${z} must take full damage`);
+    assert.equal(r.armorSlotHit, null);
+  }
+
+  // Vest Lv1 protects chest ONLY, not abdomen; Vest Lv2/Lv3 protect both chest and abdomen
+  const lv1Abd = computeArmorDamage({ rawDamage: 60, hitZone: 'abdomen', vest: vestLv1, weaponId: 'tactical_pistol', ammoType: '9mm' });
+  assert.equal(lv1Abd.finalDamage, 60);
+  assert.equal(lv1Abd.armorSlotHit, null);
+  const lv3Abd = computeArmorDamage({ rawDamage: 60, hitZone: 'abdomen', vest: vestLv3, weaponId: 'tactical_pistol', ammoType: '9mm' });
+  assert.equal(lv3Abd.finalDamage, 30);
+  assert.equal(lv3Abd.armorSlotHit, 'vest');
+});
+
+test('Fase 3: durability degrades protection and breaks item at 0; AP/sniper bypass and Barrett .50 stays lethal', () => {
+  // Full Lv3 helmet reduces 9mm headshot by 55%
+  const fresh = computeArmorDamage({
+    rawDamage: 100,
+    hitZone: 'head',
+    helmet: { id: 'helmet_lv3', durability: 150, maxDurability: 150 },
+    weaponId: 'tactical_pistol',
+    ammoType: '9mm'
+  });
+  assert.equal(fresh.finalDamage, 45);
+  assert.ok(fresh.newDurability < 150);
+  assert.equal(fresh.broken, false);
+
+  // Damaged Lv3 helmet (20% durability left) gives lower reduction than fresh
+  const worn = computeArmorDamage({
+    rawDamage: 100,
+    hitZone: 'head',
+    helmet: { id: 'helmet_lv3', durability: 30, maxDurability: 150 },
+    weaponId: 'tactical_pistol',
+    ammoType: '9mm'
+  });
+  assert.ok(worn.finalDamage > fresh.finalDamage, 'lower durability must yield weaker protection');
+
+  // Fragile helmet breaks at 0
+  const breaking = computeArmorDamage({
+    rawDamage: 100,
+    hitZone: 'head',
+    helmet: { id: 'helmet_lv1', durability: 5, maxDurability: 60 },
+    weaponId: 'tactical_pistol',
+    ammoType: '9mm'
+  });
+  assert.equal(breaking.newDurability, 0);
+  assert.equal(breaking.broken, true);
+
+  // Sniper .308 ignores part of Lv3 protection
+  const sniperHit = computeArmorDamage({
+    rawDamage: 100,
+    hitZone: 'chest',
+    vest: { id: 'vest_lv3', durability: 200, maxDurability: 200 },
+    weaponId: 'sniper_rifle',
+    ammoType: '308'
+  });
+  assert.ok(sniperHit.finalDamage > 60, `sniper .308 should partially pierce Lv3 vest (got ${sniperHit.finalDamage})`);
+
+  // Barrett .50 BMG (heavy_sniper) on head (885) or chest (295) stays lethal (>= 200 HP) even vs full Lv3!
+  const barrettHead = computeArmorDamage({
+    rawDamage: 885,
+    hitZone: 'head',
+    helmet: { id: 'helmet_lv3', durability: 150, maxDurability: 150 },
+    weaponId: 'heavy_sniper',
+    ammoType: '308'
+  });
+  const barrettChest = computeArmorDamage({
+    rawDamage: 295,
+    hitZone: 'chest',
+    vest: { id: 'vest_lv3', durability: 200, maxDurability: 200 },
+    weaponId: 'heavy_sniper',
+    ammoType: '308'
+  });
+  assert.ok(barrettHead.finalDamage >= 200, 'Barrett headshot must remain lethal vs full Lv3 helmet');
+  assert.ok(barrettChest.finalDamage >= 200, 'Barrett chest shot must remain lethal vs full Lv3 vest');
+});
+
+test('Fase 3: zombie mitigation, weight stamina/sprint penalties, and Host PvP authoritative armor damage', () => {
+  // Zombie attack reduced by vest
+  const zHit = computeArmorDamage({
+    rawDamage: 20,
+    hitZone: 'chest',
+    vest: { id: 'vest_lv2', durability: 130, maxDurability: 130 },
+    isZombie: true
+  });
+  assert.equal(zHit.finalDamage, 13);
+  assert.equal(zHit.armorSlotHit, 'vest');
+  assert.ok(zHit.newDurability < 130);
+
+  // Weight penalties scale from naked -> Lv1 -> Lv3
+  const wNone = computeArmorWeightEffects(null, null);
+  const wLight = computeArmorWeightEffects({ id: 'helmet_lv1', durability: 60 }, { id: 'vest_lv1', durability: 80 });
+  const wHeavy = computeArmorWeightEffects({ id: 'helmet_lv3', durability: 150 }, { id: 'vest_lv3', durability: 200 });
+  assert.equal(wNone.totalWeightKg, 0);
+  assert.equal(wNone.sprintSpeedMult, 1);
+  assert.ok(wLight.staminaDrainMult > wNone.staminaDrainMult);
+  assert.ok(wHeavy.staminaDrainMult > wLight.staminaDrainMult);
+  assert.ok(wHeavy.sprintSpeedMult < wLight.sprintSpeedMult);
+  assert.ok(wHeavy.staminaRegenMult < wNone.staminaRegenMult);
+
+  // Host PvP authority computes armor damage server-side and returns armorResult
+  const auth = createHostPvpAuthority({
+    assault_rifle: { dmg: 34, delay: 0.09, range: 180, ammoType: '556' }
+  });
+  const verdict = auth.validateHit(
+    { shotId: 'arm-s1', shotGroupId: 'arm-g1', attackerId: 'pA', targetId: 'pB', weaponId: 'assault_rifle', zone: 'chest', dmg: 34 },
+    {
+      senderPlayerId: 'pA',
+      attackerState: { dead: false, teamId: 'a', pos: { x: 0, y: 0, z: 0 } },
+      targetState: { dead: false, teamId: 'b', pos: { x: 25, y: 0, z: 0 } },
+      targetArmor: { helmet: null, vest: { id: 'vest_lv3', durability: 200, maxDurability: 200 } },
+      nowMs: 5000
+    }
+  );
+  assert.equal(verdict.ok, true);
+  assert.ok(verdict.damage < 34, `Host should apply Lv3 vest reduction (got ${verdict.damage})`);
+  assert.equal(verdict.armorResult.armorSlotHit, 'vest');
+  assert.ok(verdict.armorResult.newDurability < 200);
+});
+
+test('Multi-story stairwell slabs never overlap the stairwell opening and connect flush with the top step', () => {
+  const buildingPresets = [
+    { name: 'house',        W: 11.4, D: 10.0, wT: 0.22, stairX: -4.2, stairW: 1.4, stairZStart: 2.0,  stepCount: 13, stepDepth: 0.30 },
+    { name: 'hospital',     W: 22.0, D: 14.0, wT: 0.26, stairX: -9.5, stairW: 1.8, stairZStart: 3.4,  stepCount: 15, stepDepth: 0.32 },
+    { name: 'urban3floor',  W: 16.0, D: 13.0, wT: 0.24, stairX: -6.4, stairW: 1.6, stairZStart: 2.8,  stepCount: 13, stepDepth: 0.32 },
+    { name: 'police',       W: 17.0, D: 12.0, wT: 0.24, stairX: -7.1, stairW: 1.6, stairZStart: 2.6,  stepCount: 13, stepDepth: 0.30 },
+    { name: 'public',       W: 18.0, D: 13.0, wT: 0.24, stairX: -7.5, stairW: 1.6, stairZStart: 2.8,  stepCount: 13, stepDepth: 0.30 },
+    { name: 'bank',         W: 16.0, D: 12.0, wT: 0.24, stairX: -6.6, stairW: 1.5, stairZStart: 2.5,  stepCount: 13, stepDepth: 0.30 }
+  ];
+
+  const rectOverlap = (a, b) => {
+    const ox = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
+    const oz = Math.min(a.maxZ, b.maxZ) - Math.max(a.minZ, b.minZ);
+    return ox > 1e-4 && oz > 1e-4;
+  };
+  const slabRect = (s) => ({
+    minX: s.cx - s.w * 0.5,
+    maxX: s.cx + s.w * 0.5,
+    minZ: s.cz - s.d * 0.5,
+    maxZ: s.cz + s.d * 0.5
+  });
+
+  for (const cfg of buildingPresets) {
+    const layout = computeStairwellSlabLayout(cfg);
+    const slabs = [layout.rightSlab, layout.backLanding, layout.frontLanding].filter(Boolean);
+    assert.ok(layout.rightSlab, `${cfg.name} must have rightSlab`);
+    assert.ok(layout.backLanding, `${cfg.name} must have backLanding`);
+
+    for (const s of slabs) {
+      assert.equal(
+        rectOverlap(slabRect(s), layout.well),
+        false,
+        `${cfg.name} slab (${s.cx},${s.cz}) must NEVER overlap stairwell opening`
+      );
+    }
+
+    // Back landing edge must meet top step (stairZEnd) within 0.05m so entities never fall through a gap
+    const backRect = slabRect(layout.backLanding);
+    assert.ok(
+      Math.abs(backRect.maxZ - layout.stairZEnd) <= 0.06,
+      `${cfg.name} backLanding maxZ (${backRect.maxZ}) must meet stairZEnd (${layout.stairZEnd}) flush`
+    );
+
+    // Stairwell opening must cover the full horizontal footprint of the staircase
+    assert.ok(layout.well.minX <= cfg.stairX - cfg.stairW * 0.5 + 0.02);
+    assert.ok(layout.well.maxX >= cfg.stairX + cfg.stairW * 0.5 + 0.02);
+  }
+});
+
+test('Zombies climb multi-story stairs smoothly without clipping ceilings and route vertically via buildingStairways', () => {
+  // Build a 2-flight staircase (Floor 1 @ 0.2m -> Floor 2 @ 3.4m -> Floor 3 @ 6.6m) + overhead ceiling slab at 3.4m
+  const colliders = [];
+  const stepCount = 13;
+  const stepDepth = 0.30;
+  const buildFlightSteps = (baseY, floorH, zStart) => {
+    const stepH = floorH / stepCount;
+    for (let i = 0; i < stepCount; i++) {
+      const z0 = zStart - (i + 1) * stepDepth;
+      const z1 = zStart - i * stepDepth;
+      colliders.push({
+        active: true,
+        isStairStep: true,
+        minX: -5.0,
+        maxX: -3.4,
+        minZ: z0,
+        maxZ: z1,
+        minY: baseY,
+        maxY: baseY + (i + 1) * stepH
+      });
+    }
+  };
+  buildFlightSteps(0.20, 3.20, 2.0);
+  buildFlightSteps(3.40, 3.20, 2.0);
+  // Floor 2 slab and Floor 3 slab at back landing (z < -1.9)
+  colliders.push({ active: true, minX: -5.0, maxX: 5.0, minZ: -5.0, maxZ: -1.88, minY: 3.16, maxY: 3.40 });
+  colliders.push({ active: true, minX: -5.0, maxX: 5.0, minZ: -5.0, maxZ: -1.88, minY: 6.36, maxY: 6.60 });
+
+  // Stair step colliders MUST be walkable (code 0) in 2D A*/LOS obstacle classification
+  assert.equal(classifyZombieObstacleAtPoint(-4.2, 0.5, 0.20, 0.35, colliders[5]), 0);
+
+  // Overhead Floor 2 slab at y=3.40 MUST NOT teleport a Floor 1 zombie (curY=0.20) through the ceiling!
+  const underCeilingY = computeEntitySupportedFloorY({
+    curY: 0.20,
+    terrainY: 0.20,
+    colliders,
+    x: 2.0,
+    z: -3.5,
+    radius: 0.28,
+    stepH: 0.56
+  });
+  assert.equal(underCeilingY, 0.20, 'Zombie beneath floor 2 slab must stay on floor 1');
+
+  // Walking up the first flight step-by-step raises zombie smoothly from 0.20m -> 3.40m
+  let zY = 0.20;
+  for (let i = 0; i < stepCount; i++) {
+    const zPos = 2.0 - (i + 0.5) * stepDepth;
+    zY = computeEntitySupportedFloorY({
+      curY: zY,
+      terrainY: 0.20,
+      colliders,
+      x: -4.2,
+      z: zPos,
+      radius: 0.28,
+      stepH: 0.56
+    });
+  }
+  assert.ok(Math.abs(zY - 3.40) < 0.05, `Expected zombie at top of flight 1 (~3.40m), got ${zY}`);
+
+  // Stepping onto Floor 2 landing stays on 3.40m, then climbing flight 2 reaches Floor 3 (6.60m)
+  zY = computeEntitySupportedFloorY({ curY: zY, terrainY: 0.20, colliders, x: -4.2, z: -2.2, radius: 0.28, stepH: 0.56 });
+  assert.ok(Math.abs(zY - 3.40) < 0.05);
+  for (let i = 0; i < stepCount; i++) {
+    const zPos = 2.0 - (i + 0.5) * stepDepth;
+    zY = computeEntitySupportedFloorY({
+      curY: zY,
+      terrainY: 0.20,
+      colliders,
+      x: -4.2,
+      z: zPos,
+      radius: 0.28,
+      stepH: 0.56
+    });
+  }
+  assert.ok(Math.abs(zY - 6.60) < 0.05, `Expected zombie at top of flight 2 (~6.60m), got ${zY}`);
+
+  // Vertical waypoint selection across stacked multi-story flights (Floor 1->2 AND Floor 2->3!)
+  const stairways = [
+    {
+      entry:  { x: -4.2, y: 0.20, z: 2.6 },
+      bottom: { x: -4.2, y: 0.20, z: 2.0 },
+      top:    { x: -4.2, y: 3.40, z: -2.4 },
+      minY: 0.20,
+      maxY: 3.40,
+      stairW: 1.6
+    },
+    {
+      entry:  { x: -4.2, y: 3.40, z: 2.6 },
+      bottom: { x: -4.2, y: 3.40, z: 2.0 },
+      top:    { x: -4.2, y: 6.60, z: -2.4 },
+      minY: 3.40,
+      maxY: 6.60,
+      stairW: 1.6
+    }
+  ];
+  const targetUp = { x: 2.0, y: 3.40, z: -3.0 };
+
+  const wpApproach = selectZombieVerticalWaypoint({ x: 3.0, y: 0.20, z: 4.5 }, targetUp, stairways);
+  assert.ok(wpApproach);
+  assert.equal(wpApproach.phase, 'approach');
+  assert.equal(wpApproach.direct, false);
+  assert.equal(wpApproach.goingUp, true);
+
+  const wpClimb = selectZombieVerticalWaypoint({ x: -4.2, y: 1.50, z: 0.4 }, targetUp, stairways);
+  assert.ok(wpClimb);
+  assert.equal(wpClimb.phase, 'climb');
+  assert.equal(wpClimb.direct, true);
+  assert.ok(wpClimb.z < 0.4, 'Climbing aim point must advance along the staircase toward top');
+
+  // Critical regression: zombie on Floor 2 chasing player on Floor 3 MUST pick Flight 2 (3.4->6.6), never Flight 1!
+  const targetFloor3 = { x: 2.0, y: 6.60, z: -3.0 };
+  const wpFloor2To3 = selectZombieVerticalWaypoint({ x: -4.2, y: 3.40, z: 2.5 }, targetFloor3, stairways);
+  assert.ok(wpFloor2To3, 'Zombie on Floor 2 must select Flight 2 to reach Floor 3');
+  assert.equal(wpFloor2To3.stairway, stairways[1], 'Must select Flight 2 (3.4->6.6), not lower Flight 1');
+
+  const wpSameFloor = selectZombieVerticalWaypoint({ x: -1.0, y: 3.40, z: -2.5 }, targetUp, stairways);
+  assert.equal(wpSameFloor, null, 'Same-floor pursuit must fall back to regular 2D navigation');
+});

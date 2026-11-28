@@ -24,3 +24,8 @@ _audit/
 ANIMAÇÕES NOVAS E PERSONAGENS/
 Personagens Novos e Animações/
 
+# Segredos locais e certificados TLS (Atualização 7 - Fase 4)
+.env
+.env.local
+.env.*.local
+certs/

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const KP = require('../knox-persistence.js');
+const KP = require('../public/knox-persistence.js');
 
 const VALID_PID_1 = 'player_alpha_001';
 const VALID_PID_2 = 'player_beta_0002';
@@ -242,3 +242,191 @@ test('KP.createClientIdentity and createClientSession', () => {
   assert.equal(sent[1].t, KP.MSG.RESUME_READY);
   session.stop();
 });
+
+test('Fase 1: HostPersistence splits oversized world snapshots into RESUME_OK + WORLD_BATCH', async () => {
+  const world = new KP.WorldDiffStore({ worldSeed: '7777' });
+  // Create 20 chunks with ~400 chars each, using a small partChars so splitMessage limit is exceeded if unbatched
+  for (let i = 0; i < 20; i++) {
+    world.setContainer(`${i},0`, 'locker', { items: ['a'.repeat(180), 'b'.repeat(180)] });
+  }
+  const sent = [];
+  const persist = new KP.HostPersistence({
+    roomId: 'bigroom',
+    worldSeed: '7777',
+    world,
+    rules: { partChars: 20, closeDelayMs: 0 }, // maxPayloadChars = floor(20 * 200 * 0.85) = 3400
+    hooks: {
+      send: (connId, msg) => sent.push({ connId, msg }),
+      close: () => {},
+      snapshotPlayer: (pid) => KP.createEmptySave({ playerId: pid, worldSeed: '7777', pos: { x: 0, y: 0, z: 0 } })
+    }
+  });
+
+  await persist.handleHello('conn_a', { t: KP.MSG.HELLO, playerId: VALID_PID_1, token: VALID_TOK_1, nick: 'HostTest', version: 1 });
+  persist.onCharacterSpawned(VALID_PID_1);
+
+  sent.length = 0;
+  await persist.handleHello('conn_b', { t: KP.MSG.HELLO, playerId: VALID_PID_1, token: VALID_TOK_1, nick: 'HostTest', version: 1 });
+
+  // Reassemble all parts received by conn_b
+  const reasm = new KP.Reassembler();
+  const decoded = [];
+  for (const item of sent) {
+    if (item.connId !== 'conn_b') continue;
+    if (item.msg.t === KP.MSG.PART) {
+      const full = reasm.feed(item.msg);
+      if (full) decoded.push(full);
+    } else {
+      decoded.push(item.msg);
+    }
+  }
+  const resumeMsg = decoded.find((m) => m.t === KP.MSG.RESUME_OK);
+  const batchMsgs = decoded.filter((m) => m.t === KP.MSG.WORLD_BATCH);
+  assert.ok(resumeMsg, 'RESUME_OK should be delivered without being dropped by splitMessage');
+  assert.ok(batchMsgs.length >= 1, 'Overflow chunks should be delivered via WORLD_BATCH');
+
+  const mergedChunks = Object.assign({}, resumeMsg.world.chunks);
+  for (const b of batchMsgs) Object.assign(mergedChunks, b.chunks);
+  assert.equal(Object.keys(mergedChunks).length, 20, 'All 20 chunk diffs should arrive across RESUME_OK + WORLD_BATCH');
+});
+
+test('Fase 1: createClientSession tolerates main-thread stall and supports handshake timeout + retry', () => {
+  let fakeNow = 10000;
+  const id = KP.createClientIdentity({ profile: 'stall_test', storage: null });
+  const sent = [];
+  let timedOut = 0;
+  let handshakeTimedOut = 0;
+  let worldBatches = 0;
+
+  const session = KP.createClientSession({
+    identity: id,
+    nick: 'StallTester',
+    autoHeartbeat: false,
+    now: () => fakeNow,
+    rules: { heartbeatIntervalMs: 3000, heartbeatTimeoutMs: 10000, handshakeTimeoutMs: 15000 },
+    send: (m) => sent.push(m),
+    handlers: {
+      onTimeout: () => { timedOut++; },
+      onHandshakeTimeout: () => { handshakeTimedOut++; },
+      onWorldBatch: () => { worldBatches++; }
+    }
+  });
+
+  session.start();
+  assert.equal(sent[0].t, KP.MSG.HELLO);
+
+  // Main thread freezes for 14 seconds (> stallThreshold 7.5s and > heartbeatTimeoutMs 10s)
+  fakeNow += 14000;
+  session._beat();
+  assert.equal(timedOut, 0, 'Main-thread stall must renew lastPong instead of firing false onTimeout');
+  assert.equal(handshakeTimedOut, 0, 'Main-thread stall must shift helloSentAt instead of firing false handshake timeout');
+  assert.equal(sent[sent.length - 1].t, KP.MSG.PING);
+
+  // Now simulate real handshake timeout (normal 3s beats without reply for >15s)
+  for (let i = 0; i < 6; i++) {
+    fakeNow += 3000;
+    session._beat();
+  }
+  assert.equal(handshakeTimedOut, 1, 'Normal unresponsive handshake should fire onHandshakeTimeout');
+
+  // Retry sends a fresh HELLO and handles WORLD_BATCH
+  sent.length = 0;
+  session.retry();
+  assert.equal(sent[0].t, KP.MSG.HELLO);
+  assert.equal(session.receive({ t: KP.MSG.WORLD_BATCH, chunks: { '0,0': {} } }), true);
+  assert.equal(worldBatches, 1);
+  session.stop();
+});
+
+test('Fase 1: HostPersistence.tick compensates host thread stall without dropping guests', async () => {
+  let fakeNow = 50000;
+  const persist = new KP.HostPersistence({
+    roomId: 'stall_room',
+    worldSeed: '999',
+    now: () => fakeNow,
+    rules: { heartbeatTimeoutMs: 10000, closeDelayMs: 0 },
+    hooks: {
+      send: () => {},
+      close: () => {},
+      snapshotPlayer: (pid) => KP.createEmptySave({ playerId: pid, worldSeed: '999', pos: { x: 0, y: 0, z: 0 } })
+    }
+  });
+
+  await persist.handleHello('conn_guest', { t: KP.MSG.HELLO, playerId: VALID_PID_1, token: VALID_TOK_1, nick: 'Guest', version: 1 });
+  persist.onCharacterSpawned(VALID_PID_1);
+  assert.equal(persist.statusOf(VALID_PID_1), 'online');
+
+  // Host freezes for 15 seconds during world generation
+  fakeNow += 15000;
+  persist.tick();
+  assert.equal(persist.statusOf(VALID_PID_1), 'online', 'Guest must not be kicked when host thread itself stalled');
+});
+
+test('Fase 3: equipment.helmet, equipment.vest, durability and ItemLedger survive reconnect without duplication', async () => {
+  const ledger = new KP.ItemLedger();
+  const hUid = 'arm_helmet_01';
+  const vUid = 'arm_vest_01';
+  assert.equal(ledger.move(hUid, KP.LOC.world('0,0'), KP.LOC.player(VALID_PID_1)).ok, true);
+  assert.equal(ledger.move(vUid, KP.LOC.world('0,0'), KP.LOC.player(VALID_PID_1)).ok, true);
+  // Attempting to loot the same helmet UID twice must fail (anti-duplication)
+  assert.equal(ledger.move(hUid, KP.LOC.world('0,0'), KP.LOC.player(VALID_PID_2)).ok, false);
+
+  const sent = [];
+  const persist = new KP.HostPersistence({
+    roomId: 'armor_persist_room',
+    worldSeed: '777',
+    ledger,
+    rules: { closeDelayMs: 0 },
+    hooks: {
+      send: (connId, msg) => sent.push({ connId, msg }),
+      close: () => {},
+      snapshotPlayer: (pid) => ({
+        v: 1,
+        playerId: pid,
+        worldSeed: '777',
+        nick: 'Operador',
+        alive: true,
+        pos: { x: 10, y: 0.2, z: -8 },
+        yaw: 1.2,
+        stance: 'stand',
+        stats: { hp: 180, stamina: 90, activeSlot: 0 },
+        equipment: {
+          slot_0: 'w_0',
+          helmet: hUid,
+          vest: vUid
+        },
+        items: {
+          w_0: { type: 'weapon', slot: 0, weaponId: 'tactical_knife', ammoInMag: 0, attachments: {} },
+          [hUid]: { type: 'armor', slot: 'helmet', armorId: 'helmet_lv3', durability: 112, maxDurability: 150 },
+          [vUid]: { type: 'armor', slot: 'vest', armorId: 'vest_lv2', durability: 87, maxDurability: 130 }
+        },
+        appearance: { characterId: 'swat' },
+        lastSeen: Date.now()
+      })
+    }
+  });
+
+  await persist.handleHello('conn_1', { t: KP.MSG.HELLO, playerId: VALID_PID_1, token: VALID_TOK_1, nick: 'Operador', version: 1 });
+  persist.onCharacterSpawned(VALID_PID_1);
+  await persist.saveNow(VALID_PID_1);
+  persist.onConnectionLost('conn_1');
+
+  sent.length = 0;
+  await persist.handleHello('conn_2', { t: KP.MSG.HELLO, playerId: VALID_PID_1, token: VALID_TOK_1, nick: 'Operador', version: 1 });
+  const resume = sent.find((s) => s.msg.t === KP.MSG.RESUME_OK);
+  assert.ok(resume && resume.msg.save, 'Player must resume with saved armor');
+  assert.ok(Object.keys(resume.msg.save.equipment).length <= KP.LIMITS.maxSlots);
+  assert.equal(resume.msg.save.equipment.helmet, hUid);
+  assert.equal(resume.msg.save.equipment.vest, vUid);
+  assert.equal(resume.msg.save.items[hUid].armorId, 'helmet_lv3');
+  assert.equal(resume.msg.save.items[hUid].durability, 112);
+  assert.equal(resume.msg.save.items[hUid].maxDurability, 150);
+  assert.equal(resume.msg.save.items[vUid].armorId, 'vest_lv2');
+  assert.equal(resume.msg.save.items[vUid].durability, 87);
+
+  // On death, moving armor from player to corpse frees it for looting by another player
+  assert.equal(ledger.move(hUid, KP.LOC.player(VALID_PID_1), KP.LOC.corpse('corpse-' + VALID_PID_1)).ok, true);
+  assert.equal(ledger.move(hUid, KP.LOC.corpse('corpse-' + VALID_PID_1), KP.LOC.player(VALID_PID_2)).ok, true);
+});
+
+

@@ -6,17 +6,15 @@ Protótipo tático de sobrevivência em 3D (**WebGPU nativo / Three.js + TSL/WGS
 
 ## Rodar e testar localmente
 
-Instale Node.js 24 e Git LFS. Na raiz do projeto, execute:
+Instale Node.js 24 (os modelos `.glb` ficam direto no repositório Git, sem Git LFS). Na raiz do projeto, execute:
 
 ```sh
-git lfs install --local
-git lfs pull
 npm ci
 npm test
 npm run dev
 ```
 
-Abra `http://localhost:3000`. No Windows, depois de preparar os modelos com Git LFS, também é possível usar `INICIAR_LOCAL.bat`. O servidor entrega as bibliotecas e os modelos pelo próprio computador. Mapas reais usam serviços externos.
+Abra `http://localhost:3000`. No Windows, também é possível usar `INICIAR_LOCAL.bat`, que sobe o servidor local e abre o navegador assim que a porta responder. O servidor entrega as bibliotecas e os modelos pelo próprio computador. Mapas reais usam serviços externos.
 
 **Jogar pelo ZeroTier no Windows.** Conecte os computadores à mesma rede ZeroTier autorizada. No PC anfitrião, execute o BAT uma vez como administrador para liberar a porta TCP do jogo na interface ZeroTier. Copie o link exibido no terminal para seus amigos e mantenha a janela aberta. Crie uma sala no menu do jogo. Os amigos abrem o link no navegador, atualizam a lista e entram na sala. O jogo e a sinalização usam o mesmo IP e porta. A conexão de dados entre os navegadores usa WebRTC.
 

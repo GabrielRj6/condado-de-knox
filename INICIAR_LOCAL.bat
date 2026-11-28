@@ -28,8 +28,9 @@ if defined LAN_IP echo   Link Rede Local:   http://!LAN_IP!:%PORT%
 echo.
 echo   Mantenha esta janela aberta enquanto joga.
 echo ============================================================
-echo.
-start "" "http://localhost:%PORT%"
+echo   Aguardando servidor ficar pronto na porta %PORT% antes de abrir o navegador...
+start "" /b powershell -NoProfile -WindowStyle Hidden -Command "$proto = if ((Test-Path '%~dp0certs\cert.pem') -and (Test-Path '%~dp0certs\key.pem')) { 'https' } else { 'http' }; $url = ('{0}://localhost:{1}' -f $proto, %PORT%); for ($i = 0; $i -lt 100; $i++) { try { $tcp = New-Object System.Net.Sockets.TcpClient('127.0.0.1', [int]%PORT%); $tcp.Close(); Start-Sleep -Milliseconds 250; Start-Process $url; break } catch { Start-Sleep -Milliseconds 300 } }"
 node server.mjs
 :erro
 pause
+

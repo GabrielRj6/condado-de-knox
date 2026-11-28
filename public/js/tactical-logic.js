@@ -2172,6 +2172,7 @@ export function sweptVehicleContact(fromX, fromZ, toX, toZ, target, forwardX, fo
  */
 export function classifyZombieObstacleAtPoint(px, pz, footY, radius, b) {
   if (!b) return 0;
+  if (b.isStairStep) return 0;
   const isClosedDoor = Boolean(b.isDoorCollider && b.active);
   const isBreakableWin = Boolean(b.isWindowCollider && b.active && b.minY <= footY + 1.08);
   if (!b.active) return 0;
@@ -2920,7 +2921,9 @@ export function createHostPvpAuthority(weaponCatalog = {}, opts = {}) {
       return { ok: false, reason: 'duplicate_shot' };
     }
 
-    const zone = pkt.zone === 'head' ? 'head' : (pkt.zone === 'limb' ? 'limb' : 'torso');
+    const rawZone = String(pkt.zone || 'torso');
+    const GRANULAR_ZONES = new Set(['head', 'neck', 'chest', 'abdomen', 'leftArm', 'rightArm', 'leftLeg', 'rightLeg', 'torso', 'limb']);
+    const zone = GRANULAR_ZONES.has(rawZone) ? rawZone : 'torso';
 
     // Casos especiais: explosão (foguete/granada) ou atropelamento por veículo
     if (isExplosion || isVehicle) {
@@ -2952,11 +2955,24 @@ export function createHostPvpAuthority(weaponCatalog = {}, opts = {}) {
       return { ok: false, reason: 'fire_rate_exceeded' };
     }
 
-    // Validação de alcance (quando posições de atacante e alvo são conhecidas pelo Host)
-    if (attacker && target && attacker.pos && target.pos && Number.isFinite(wDef.range)) {
-      const dx = (target.pos.x || 0) - (attacker.pos.x || 0);
-      const dy = (target.pos.y || 0) - (attacker.pos.y || 0);
-      const dz = (target.pos.z || 0) - (attacker.pos.z || 0);
+    // Validação de alcance com compensação de atraso limitada (histórico curto no Host, até 250ms)
+    let evalTargetPos = target && target.pos ? target.pos : null;
+    let lagCompUsedMs = 0;
+    const maxLagCompMs = Math.max(0, Math.min(350, Number(opts.maxLagCompMs) || 250));
+    if (ctx.lagCompBuffer && typeof ctx.lagCompBuffer.sampleAt === 'function' && Number.isFinite(pkt.shotAtMs)) {
+      const requestedLag = Math.max(0, nowMs - pkt.shotAtMs);
+      const clampedLag = Math.min(maxLagCompMs, requestedLag);
+      const histPos = ctx.lagCompBuffer.sampleAt(targetId, nowMs - clampedLag);
+      if (histPos) {
+        evalTargetPos = histPos;
+        lagCompUsedMs = Math.round(clampedLag);
+      }
+    }
+
+    if (attacker && attacker.pos && evalTargetPos && Number.isFinite(wDef.range)) {
+      const dx = (evalTargetPos.x || 0) - (attacker.pos.x || 0);
+      const dy = (evalTargetPos.y || 0) - (attacker.pos.y || 0);
+      const dz = (evalTargetPos.z || 0) - (attacker.pos.z || 0);
       const dist = Math.hypot(dx, dy, dz);
       const maxAllowed = wDef.range * 1.18 + 8.0;
       if (dist > maxAllowed) {
@@ -2967,14 +2983,34 @@ export function createHostPvpAuthority(weaponCatalog = {}, opts = {}) {
     // Cálculo autoritativo de dano no Host com base na arma, zona e atenuação de penetração (0..1)
     const baseDmg = Math.max(1, Number(wDef.dmg) || 25);
     const zoneMult = wDef.melee
-      ? (zone === 'head' ? 2.2 : 1.0)
-      : (zone === 'head' ? 3.0 : (zone === 'limb' ? 0.75 : 1.0));
+      ? (zone === 'head' ? 2.2 : (zone === 'neck' ? 1.5 : 1.0))
+      : (zone === 'head' ? 3.0
+        : (zone === 'neck' ? 1.8
+          : (zone === 'abdomen' ? 0.95
+            : (zone === 'chest' || zone === 'torso' ? 1.0 : 0.75))));
     const rawPenMult = Number.isFinite(pkt.penMult) ? pkt.penMult : 1.0;
     const clampedPenMult = Math.max(0.15, Math.min(1.0, rawPenMult));
     const maxAuthoritative = Math.max(1, Math.round(baseDmg * zoneMult * clampedPenMult));
     const reportedDmg = Number.isFinite(pkt.dmg) && pkt.dmg > 0 ? Math.round(pkt.dmg) : maxAuthoritative;
     // Nunca permite dano acima do teto autoritativo da arma/zona/penetração
-    const finalDamage = Math.max(1, Math.min(maxAuthoritative, reportedDmg));
+    const rawFinalDamage = Math.max(1, Math.min(maxAuthoritative, reportedDmg));
+
+    // Fase 3: Host é a autoridade do cálculo de proteção de capacete/colete
+    let finalDamage = rawFinalDamage;
+    let armorResult = null;
+    if (ctx.targetArmor && typeof ctx.targetArmor === 'object') {
+      const ar = computeArmorDamage({
+        rawDamage: rawFinalDamage,
+        hitZone: zone,
+        helmet: ctx.targetArmor.helmet || null,
+        vest: ctx.targetArmor.vest || null,
+        weaponId,
+        ammoType: wDef.ammoType || '',
+        isZombie: false
+      });
+      finalDamage = ar.finalDamage;
+      armorResult = ar;
+    }
 
     lastShotByAttacker.set(attackerId, { groupId: shotGroupId, atMs: nowMs });
     processedShotTargets.set(dedupeKey, nowMs);
@@ -2986,7 +3022,10 @@ export function createHostPvpAuthority(weaponCatalog = {}, opts = {}) {
       shotId,
       weaponId,
       zone,
-      damage: finalDamage
+      rawDamage: rawFinalDamage,
+      damage: finalDamage,
+      armorResult,
+      lagCompUsedMs
     };
   }
 
@@ -2998,4 +3037,953 @@ export function createHostPvpAuthority(weaponCatalog = {}, opts = {}) {
     }
   };
 }
+
+// ============================================================================
+// ATUALIZAÇÃO 7 — FASE 2: BALÍSTICA, HITBOXES EM CÁPSULAS NOS OSSOS & LAG COMP
+// ============================================================================
+
+export const REQUIRED_RIG_BONES = Object.freeze([
+  'head',
+  'chest',
+  'abdomen',
+  'upperArmL',
+  'lowerArmL',
+  'upperArmR',
+  'lowerArmR',
+  'upperLegL',
+  'lowerLegL',
+  'upperLegR',
+  'lowerLegR'
+]);
+
+/**
+ * Valida o mapa de ossos de um modelo humanóide (jogador ou zumbi).
+ * Nunca falha em silêncio: retorna lista explícita de ossos obrigatórios ausentes.
+ */
+export function validateRigBoneMap(bones, modelId = 'unknown') {
+  const b = bones && typeof bones === 'object' ? bones : {};
+  const missing = [];
+  const warnings = [];
+  const has = (k) => Boolean(b[k]);
+
+  if (!has('head')) missing.push('head');
+  if (!has('chest') && !has('torso') && !has('spine')) missing.push('chest');
+  if (!has('abdomen') && !has('hips') && !has('body') && !has('spine')) missing.push('abdomen');
+  if (!has('neck')) warnings.push('neck (fallback interpolado chest->head)');
+
+  for (const k of ['upperArmL', 'lowerArmL', 'upperArmR', 'lowerArmR', 'upperLegL', 'lowerLegL', 'upperLegR', 'lowerLegR']) {
+    if (!has(k)) missing.push(k);
+  }
+
+  return {
+    valid: missing.length === 0,
+    modelId: String(modelId || 'unknown'),
+    missing,
+    warnings
+  };
+}
+
+/**
+ * Interseção exata entre segmento [A -> B] e esfera (C, radius).
+ * Retorna o primeiro contato t ∈ [0, 1], ponto de impacto, normal e distância ao longo do segmento.
+ */
+export function intersectSegmentSphere(ax, ay, az, bx, by, bz, cx, cy, cz, radius) {
+  const r = Number(radius);
+  if (!(r > 0)) return null;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const segLenSq = dx * dx + dy * dy + dz * dz;
+  const fx = ax - cx;
+  const fy = ay - cy;
+  const fz = az - cz;
+
+  if (segLenSq < 1e-12) {
+    const d2 = fx * fx + fy * fy + fz * fz;
+    if (d2 > r * r) return null;
+    const d = Math.sqrt(d2) || 1;
+    return { t: 0, dist: 0, point: { x: ax, y: ay, z: az }, normal: { x: fx / d, y: fy / d, z: fz / d } };
+  }
+
+  const a = segLenSq;
+  const b = 2 * (fx * dx + fy * dy + fz * dz);
+  const c = (fx * fx + fy * fy + fz * fz) - r * r;
+
+  // Origem já dentro da esfera
+  if (c <= 0) {
+    const d = Math.sqrt(fx * fx + fy * fy + fz * fz);
+    const inv = d > 1e-6 ? 1 / d : 0;
+    return {
+      t: 0,
+      dist: 0,
+      point: { x: ax, y: ay, z: az },
+      normal: d > 1e-6 ? { x: fx * inv, y: fy * inv, z: fz * inv } : { x: 0, y: 1, z: 0 }
+    };
+  }
+
+  const disc = b * b - 4 * a * c;
+  if (disc < 0) return null;
+  const sqrtD = Math.sqrt(disc);
+  const t = (-b - sqrtD) / (2 * a);
+  if (t < 0 || t > 1) return null;
+
+  const px = ax + dx * t;
+  const py = ay + dy * t;
+  const pz = az + dz * t;
+  const nx = (px - cx) / r;
+  const ny = (py - cy) / r;
+  const nz = (pz - cz) / r;
+  return {
+    t,
+    dist: Math.sqrt(segLenSq) * t,
+    point: { x: px, y: py, z: pz },
+    normal: { x: nx, y: ny, z: nz }
+  };
+}
+
+/**
+ * Interseção exata entre segmento de bala [A -> B] e cápsula definida por eixo [P0 -> P1] e raio R.
+ * Trata cilindro infinito limitado + hemisférios das pontas + caso degenerado (esfera).
+ * Garante que projéteis rápidos nunca atravessem alvos finos em frames longos.
+ */
+export function intersectSegmentCapsule(ax, ay, az, bx, by, bz, p0x, p0y, p0z, p1x, p1y, p1z, radius) {
+  const r = Number(radius);
+  if (!(r > 0)) return null;
+
+  const ux = p1x - p0x;
+  const uy = p1y - p0y;
+  const uz = p1z - p0z;
+  const uLenSq = ux * ux + uy * uy + uz * uz;
+  if (uLenSq < 1e-10) {
+    return intersectSegmentSphere(ax, ay, az, bx, by, bz, p0x, p0y, p0z, r);
+  }
+
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const segLenSq = dx * dx + dy * dy + dz * dz;
+  if (segLenSq < 1e-12) {
+    // Ponto A contra segmento P0->P1
+    const s = Math.max(0, Math.min(1, ((ax - p0x) * ux + (ay - p0y) * uy + (az - p0z) * uz) / uLenSq));
+    const qx = p0x + ux * s, qy = p0y + uy * s, qz = p0z + uz * s;
+    const vx = ax - qx, vy = ay - qy, vz = az - qz;
+    const d2 = vx * vx + vy * vy + vz * vz;
+    if (d2 > r * r) return null;
+    const d = Math.sqrt(d2);
+    return {
+      t: 0,
+      dist: 0,
+      point: { x: ax, y: ay, z: az },
+      normal: d > 1e-6 ? { x: vx / d, y: vy / d, z: vz / d } : { x: 0, y: 1, z: 0 }
+    };
+  }
+
+  let best = null;
+  const consider = (cand) => {
+    if (!cand) return;
+    if (!best || cand.t < best.t) best = cand;
+  };
+
+  // Verifica se o ponto inicial A já está dentro da cápsula
+  const s0 = Math.max(0, Math.min(1, ((ax - p0x) * ux + (ay - p0y) * uy + (az - p0z) * uz) / uLenSq));
+  const c0x = p0x + ux * s0, c0y = p0y + uy * s0, c0z = p0z + uz * s0;
+  const initDx = ax - c0x, initDy = ay - c0y, initDz = az - c0z;
+  const initD2 = initDx * initDx + initDy * initDy + initDz * initDz;
+  if (initD2 <= r * r) {
+    const d = Math.sqrt(initD2);
+    return {
+      t: 0,
+      dist: 0,
+      point: { x: ax, y: ay, z: az },
+      normal: d > 1e-6 ? { x: initDx / d, y: initDy / d, z: initDz / d } : { x: 0, y: 1, z: 0 }
+    };
+  }
+
+  // 1) Interseção com a superfície cilíndrica finita entre s ∈ [0, 1]
+  const uLen = Math.sqrt(uLenSq);
+  const wx = ux / uLen, wy = uy / uLen, wz = uz / uLen;
+  const mx = ax - p0x, my = ay - p0y, mz = az - p0z;
+
+  const dDotW = dx * wx + dy * wy + dz * wz;
+  const mDotW = mx * wx + my * wy + mz * wz;
+
+  const dPerpX = dx - dDotW * wx;
+  const dPerpY = dy - dDotW * wy;
+  const dPerpZ = dz - dDotW * wz;
+
+  const mPerpX = mx - mDotW * wx;
+  const mPerpY = my - mDotW * wy;
+  const mPerpZ = mz - mDotW * wz;
+
+  const qa = dPerpX * dPerpX + dPerpY * dPerpY + dPerpZ * dPerpZ;
+  const qb = 2 * (mPerpX * dPerpX + mPerpY * dPerpY + mPerpZ * dPerpZ);
+  const qc = (mPerpX * mPerpX + mPerpY * mPerpY + mPerpZ * mPerpZ) - r * r;
+
+  if (qa > 1e-12) {
+    const disc = qb * qb - 4 * qa * qc;
+    if (disc >= 0) {
+      const t = (-qb - Math.sqrt(disc)) / (2 * qa);
+      if (t >= 0 && t <= 1) {
+        const sProj = mDotW + t * dDotW;
+        if (sProj >= 0 && sProj <= uLen) {
+          const px = ax + dx * t;
+          const py = ay + dy * t;
+          const pz = az + dz * t;
+          const cx = p0x + wx * sProj;
+          const cy = p0y + wy * sProj;
+          const cz = p0z + wz * sProj;
+          consider({
+            t,
+            dist: Math.sqrt(segLenSq) * t,
+            point: { x: px, y: py, z: pz },
+            normal: { x: (px - cx) / r, y: (py - cy) / r, z: (pz - cz) / r }
+          });
+        }
+      }
+    }
+  }
+
+  // 2) Hemisférios das extremidades P0 e P1
+  consider(intersectSegmentSphere(ax, ay, az, bx, by, bz, p0x, p0y, p0z, r));
+  consider(intersectSegmentSphere(ax, ay, az, bx, by, bz, p1x, p1y, p1z, r));
+
+  return best;
+}
+
+const ZONE_PRIORITY = Object.freeze({
+  head: 0,
+  neck: 1,
+  chest: 2,
+  abdomen: 3,
+  leftArm: 4,
+  rightArm: 4,
+  leftLeg: 5,
+  rightLeg: 5
+});
+
+export function toCoarseHitZone(zone) {
+  if (zone === 'head') return 'head';
+  if (zone === 'neck' || zone === 'chest' || zone === 'abdomen' || zone === 'torso') return 'torso';
+  return 'limb';
+}
+
+function _lerpPt(a, b, f) {
+  return {
+    x: a.x + (b.x - a.x) * f,
+    y: a.y + (b.y - a.y) * f,
+    z: a.z + (b.z - a.z) * f
+  };
+}
+
+function _offsetAlong(from, to, extraLen) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dz = to.z - from.z;
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 1e-4) return { x: to.x, y: to.y + extraLen, z: to.z };
+  const s = extraLen / len;
+  return { x: to.x + dx * s, y: to.y + dy * s, z: to.z + dz * s };
+}
+
+/**
+ * Constrói cápsulas/esferas anatômicas presas aos ossos do modelo em coordenadas de mundo.
+ * Mesma regra unificada para zumbis (todas variantes/escalas/poses) e jogadores (em pé, agachado, deitado).
+ * Cabeça sempre conta como 'head' mesmo com capacete (proteção entra só no cálculo de dano).
+ */
+export function buildHumanoidHitboxCapsules(bonePos, opts = {}) {
+  const bp = bonePos && typeof bonePos === 'object' ? bonePos : null;
+  if (!bp) return [];
+  const scale = Math.max(0.45, Math.min(3.5, Number(opts.scale) || 1.0));
+  const isBrute = opts.archetype === 2 || opts.variant === 'brute' || opts.variant === 'giant';
+  const widthMult = isBrute ? 1.14 : 1.0;
+
+  const capsules = [];
+  const pushCap = (zone, p0, p1, radius) => {
+    if (!p0 || !p1) return;
+    if (!Number.isFinite(p0.x) || !Number.isFinite(p1.x)) return;
+    capsules.push({
+      zone,
+      coarseZone: toCoarseHitZone(zone),
+      p0: { x: p0.x, y: p0.y, z: p0.z },
+      p1: { x: p1.x, y: p1.y, z: p1.z },
+      radius: Math.max(0.03, radius)
+    });
+  };
+
+  const hips = bp.hips || bp.body || bp.abdomen;
+  const abdomen = bp.abdomen || bp.spine || hips;
+  const chest = bp.chest || bp.torso || bp.spine || abdomen;
+  const head = bp.head;
+  const neck = bp.neck || (chest && head ? _lerpPt(chest, head, 0.58) : null);
+
+  // 1) Cabeça: cápsula curta do topo do pescoço até o crânio (cobre rosto, queixo e topo da cabeça)
+  if (head) {
+    const refBase = neck || chest || { x: head.x, y: head.y - 0.16 * scale, z: head.z };
+    const headBase = _offsetAlong(refBase, head, 0.02 * scale);
+    const headCrown = _offsetAlong(refBase, head, 0.155 * scale);
+    pushCap('head', headBase, headCrown, 0.132 * scale * (isBrute ? 1.06 : 1.0));
+  }
+
+  // 2) Pescoço (desprotegido por capacete e colete)
+  if (neck && head) {
+    const neckBot = chest ? _lerpPt(chest, neck, 0.45) : neck;
+    const neckTop = _lerpPt(neck, head, 0.72);
+    pushCap('neck', neckBot, neckTop, 0.068 * scale * widthMult);
+  }
+
+  // 3) Tórax (protegido por colete lv1/lv2/lv3)
+  if (chest && (neck || head)) {
+    const upperRef = neck || head;
+    const chestBot = abdomen ? _lerpPt(abdomen, chest, 0.40) : chest;
+    const chestTop = _lerpPt(chest, upperRef, 0.62);
+    pushCap('chest', chestBot, chestTop, 0.175 * scale * widthMult);
+  }
+
+  // 4) Abdômen (protegido por colete lv2/lv3)
+  if (hips && chest) {
+    const abdTop = abdomen ? _lerpPt(abdomen, chest, 0.35) : _lerpPt(hips, chest, 0.55);
+    pushCap('abdomen', hips, abdTop, 0.158 * scale * widthMult);
+  }
+
+  // 5) Braços (desprotegidos)
+  if (bp.upperArmL && bp.lowerArmL) {
+    pushCap('leftArm', bp.upperArmL, bp.lowerArmL, 0.072 * scale * widthMult);
+    const handL = bp.leftHand || _offsetAlong(bp.upperArmL, bp.lowerArmL, 0.24 * scale);
+    pushCap('leftArm', bp.lowerArmL, handL, 0.064 * scale * widthMult);
+  }
+  if (bp.upperArmR && bp.lowerArmR) {
+    pushCap('rightArm', bp.upperArmR, bp.lowerArmR, 0.072 * scale * widthMult);
+    const handR = bp.rightHand || _offsetAlong(bp.upperArmR, bp.lowerArmR, 0.24 * scale);
+    pushCap('rightArm', bp.lowerArmR, handR, 0.064 * scale * widthMult);
+  }
+
+  // 6) Pernas (desprotegidas; acerto em zumbi dispara legHit/rastejar)
+  if (bp.upperLegL && bp.lowerLegL) {
+    pushCap('leftLeg', bp.upperLegL, bp.lowerLegL, 0.088 * scale * widthMult);
+    const footL = bp.footL || _offsetAlong(bp.upperLegL, bp.lowerLegL, 0.38 * scale);
+    pushCap('leftLeg', bp.lowerLegL, footL, 0.074 * scale * widthMult);
+  }
+  if (bp.upperLegR && bp.lowerLegR) {
+    pushCap('rightLeg', bp.upperLegR, bp.lowerLegR, 0.088 * scale * widthMult);
+    const footR = bp.footR || _offsetAlong(bp.upperLegR, bp.lowerLegR, 0.38 * scale);
+    pushCap('rightLeg', bp.lowerLegR, footR, 0.074 * scale * widthMult);
+  }
+
+  return capsules;
+}
+
+/**
+ * Testa um segmento de bala [segStart -> segEnd] contra todas as cápsulas de um alvo.
+ * Vale o primeiro contato; em empate técnico (< 1.5 cm), prioriza cabeça > pescoço > tórax > abdômen > membros.
+ */
+export function resolveSegmentHitboxes(segStart, segEnd, capsules, opts = {}) {
+  if (!segStart || !segEnd || !Array.isArray(capsules) || capsules.length === 0) return null;
+  const maxT = Number.isFinite(opts.maxT) ? opts.maxT : 1.0;
+  const tieEpsM = Number.isFinite(opts.tieEpsM) ? opts.tieEpsM : 0.015;
+
+  let best = null;
+  for (let i = 0; i < capsules.length; i++) {
+    const cap = capsules[i];
+    const hit = intersectSegmentCapsule(
+      segStart.x, segStart.y, segStart.z,
+      segEnd.x, segEnd.y, segEnd.z,
+      cap.p0.x, cap.p0.y, cap.p0.z,
+      cap.p1.x, cap.p1.y, cap.p1.z,
+      cap.radius
+    );
+    if (!hit || hit.t > maxT) continue;
+    const prio = ZONE_PRIORITY[cap.zone] ?? 9;
+    if (!best) {
+      best = { ...hit, zone: cap.zone, coarseZone: cap.coarseZone, capsuleIndex: i, _prio: prio };
+    } else if (hit.dist < best.dist - tieEpsM) {
+      best = { ...hit, zone: cap.zone, coarseZone: cap.coarseZone, capsuleIndex: i, _prio: prio };
+    } else if (Math.abs(hit.dist - best.dist) <= tieEpsM && prio < best._prio) {
+      best = { ...hit, zone: cap.zone, coarseZone: cap.coarseZone, capsuleIndex: i, _prio: prio };
+    }
+  }
+  if (!best) return null;
+  delete best._prio;
+  return best;
+}
+
+/**
+ * Avalia o ponto exato na trajetória balística a uma distância d (metros) com zeragem em zeroingMeters.
+ * Em d === zeroingMeters, o desvio vertical em relação à linha do retículo é exatamente 0.0m.
+ */
+export function evaluateBallisticPointAtDist(origin, aimDir, distMeters, zeroingMeters = 100, muzzleVelocity = 820, gravity = 9.81) {
+  const d = Math.max(0, Number(distMeters) || 0);
+  const len = Math.hypot(aimDir.x, aimDir.y, aimDir.z) || 1;
+  const dx = aimDir.x / len;
+  const dy = aimDir.y / len;
+  const dz = aimDir.z / len;
+  const dropY = computeBallisticDrop(d, zeroingMeters, muzzleVelocity, gravity);
+  return {
+    x: origin.x + dx * d,
+    y: origin.y + dy * d + dropY,
+    z: origin.z + dz * d,
+    dropY
+  };
+}
+
+/**
+ * Gera os segmentos lineares consecutivos da trajetória balística com gravidade e zeragem da luneta.
+ * Armas curtas sem queda relevante (ou muzzleVelocity <= 0) geram 1 único segmento reto.
+ */
+export function computeBallisticTrajectorySegments(origin, aimDir, opts = {}) {
+  const maxRange = Math.max(1, Number(opts.maxRange) || 160);
+  const useGravity = opts.useGravity !== false && Number(opts.muzzleVelocity) > 0;
+  const len = Math.hypot(aimDir.x, aimDir.y, aimDir.z) || 1;
+  const dir = { x: aimDir.x / len, y: aimDir.y / len, z: aimDir.z / len };
+
+  if (!useGravity) {
+    return [{
+      start: { x: origin.x, y: origin.y, z: origin.z },
+      end: { x: origin.x + dir.x * maxRange, y: origin.y + dir.y * maxRange, z: origin.z + dir.z * maxRange },
+      distStart: 0,
+      distEnd: maxRange,
+      dropY: 0
+    }];
+  }
+
+  const zeroingM = Math.max(25, Number(opts.zeroingM) || 100);
+  const muzzleVelocity = Math.max(40, Number(opts.muzzleVelocity) || 820);
+  const gravity = Number.isFinite(opts.gravity) ? opts.gravity : 9.81;
+  const stepM = Math.max(10, Math.min(60, Number(opts.stepM) || 25));
+
+  const segments = [];
+  let prevD = 0;
+  let prevPt = { x: origin.x, y: origin.y, z: origin.z };
+  while (prevD < maxRange - 1e-4) {
+    const nextD = Math.min(maxRange, prevD + stepM);
+    const nextEval = evaluateBallisticPointAtDist(origin, dir, nextD, zeroingM, muzzleVelocity, gravity);
+    const nextPt = { x: nextEval.x, y: nextEval.y, z: nextEval.z };
+    segments.push({
+      start: prevPt,
+      end: nextPt,
+      distStart: prevD,
+      distEnd: nextD,
+      dropY: nextEval.dropY
+    });
+    prevD = nextD;
+    prevPt = nextPt;
+  }
+  return segments;
+}
+
+/**
+ * Histórico curto de posições no Host para compensação de atraso limitada (lag compensation).
+ * Mantém amostras com timestamp por entidade e interpola a posição passada no instante do disparo.
+ */
+export function createLagCompensationBuffer(opts = {}) {
+  const maxAgeMs = Math.max(100, Number(opts.maxAgeMs) || 500);
+  const maxSamples = Math.max(4, Number(opts.maxSamples) || 24);
+  const tracks = new Map(); // entityId -> [{ t, x, y, z }]
+
+  function record(entityId, pos, timestampMs) {
+    const id = String(entityId || '').trim();
+    if (!id || !pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;
+    const t = Number.isFinite(timestampMs) ? timestampMs : Date.now();
+    let arr = tracks.get(id);
+    if (!arr) {
+      arr = [];
+      tracks.set(id, arr);
+    }
+    const last = arr[arr.length - 1];
+    if (last && t <= last.t) {
+      last.x = pos.x;
+      last.y = Number.isFinite(pos.y) ? pos.y : 0;
+      last.z = pos.z;
+      last.t = t;
+    } else {
+      arr.push({ t, x: pos.x, y: Number.isFinite(pos.y) ? pos.y : 0, z: pos.z });
+    }
+    const cutoff = t - maxAgeMs;
+    while (arr.length > maxSamples || (arr.length > 2 && arr[0].t < cutoff)) {
+      arr.shift();
+    }
+  }
+
+  function sampleAt(entityId, targetTimeMs) {
+    const id = String(entityId || '').trim();
+    const arr = tracks.get(id);
+    if (!arr || arr.length === 0) return null;
+    const t = Number.isFinite(targetTimeMs) ? targetTimeMs : arr[arr.length - 1].t;
+    if (t <= arr[0].t) return { x: arr[0].x, y: arr[0].y, z: arr[0].z };
+    const last = arr[arr.length - 1];
+    if (t >= last.t) return { x: last.x, y: last.y, z: last.z };
+    for (let i = arr.length - 1; i > 0; i--) {
+      const b = arr[i];
+      const a = arr[i - 1];
+      if (t >= a.t && t <= b.t) {
+        const span = Math.max(1e-4, b.t - a.t);
+        const f = Math.max(0, Math.min(1, (t - a.t) / span));
+        return {
+          x: a.x + (b.x - a.x) * f,
+          y: a.y + (b.y - a.y) * f,
+          z: a.z + (b.z - a.z) * f
+        };
+      }
+    }
+    return { x: last.x, y: last.y, z: last.z };
+  }
+
+  return {
+    record,
+    sampleAt,
+    remove(entityId) { tracks.delete(String(entityId || '').trim()); },
+    clear() { tracks.clear(); }
+  };
+}
+
+// ============================================================================
+// ATUALIZAÇÃO 7 — FASE 3: COLETES E CAPACETES (TABELA ÚNICA + DANO + PESO)
+// ============================================================================
+
+export const ARMOR_CATALOG = Object.freeze({
+  helmet_lv1: Object.freeze({
+    id: 'helmet_lv1',
+    slot: 'helmet',
+    level: 1,
+    name: 'Capacete de Moto / Boné Tático',
+    shortName: 'Capacete Nv.1',
+    protects: Object.freeze(['head']),
+    reduction: 0.20,
+    maxDurability: 60,
+    weightKg: 0.7,
+    weightClass: 'baixo',
+    lootTier: 'civilian',
+    color: 0x3b444f
+  }),
+  helmet_lv2: Object.freeze({
+    id: 'helmet_lv2',
+    slot: 'helmet',
+    level: 2,
+    name: 'Capacete Policial PASGT',
+    shortName: 'Capacete Nv.2',
+    protects: Object.freeze(['head']),
+    reduction: 0.40,
+    maxDurability: 100,
+    weightKg: 1.4,
+    weightClass: 'médio',
+    lootTier: 'police',
+    color: 0x1e2c3e
+  }),
+  helmet_lv3: Object.freeze({
+    id: 'helmet_lv3',
+    slot: 'helmet',
+    level: 3,
+    name: 'Capacete Militar FAST Balístico',
+    shortName: 'Capacete Nv.3',
+    protects: Object.freeze(['head']),
+    reduction: 0.55,
+    maxDurability: 150,
+    weightKg: 2.2,
+    weightClass: 'alto',
+    lootTier: 'military',
+    color: 0x3a4632
+  }),
+  vest_lv1: Object.freeze({
+    id: 'vest_lv1',
+    slot: 'vest',
+    level: 1,
+    name: 'Colete Leve Kevlar',
+    shortName: 'Colete Nv.1',
+    protects: Object.freeze(['chest']),
+    reduction: 0.20,
+    maxDurability: 80,
+    weightKg: 1.8,
+    weightClass: 'baixo',
+    lootTier: 'civilian',
+    color: 0x45494e
+  }),
+  vest_lv2: Object.freeze({
+    id: 'vest_lv2',
+    slot: 'vest',
+    level: 2,
+    name: 'Colete Policial Tático',
+    shortName: 'Colete Nv.2',
+    protects: Object.freeze(['chest', 'abdomen']),
+    reduction: 0.35,
+    maxDurability: 130,
+    weightKg: 3.6,
+    weightClass: 'médio',
+    lootTier: 'police',
+    color: 0x1c2838
+  }),
+  vest_lv3: Object.freeze({
+    id: 'vest_lv3',
+    slot: 'vest',
+    level: 3,
+    name: 'Colete Militar Plate Carrier',
+    shortName: 'Colete Nv.3',
+    protects: Object.freeze(['chest', 'abdomen']),
+    reduction: 0.50,
+    maxDurability: 200,
+    weightKg: 6.2,
+    weightClass: 'alto',
+    lootTier: 'military',
+    color: 0x3d4934
+  })
+});
+
+export function getArmorDef(armorId) {
+  if (!armorId || typeof armorId !== 'string') return null;
+  return ARMOR_CATALOG[armorId] || null;
+}
+
+export function normalizeArmorZone(zone) {
+  const z = String(zone || 'chest');
+  if (z === 'torso') return 'chest';
+  if (z === 'head' || z === 'neck' || z === 'chest' || z === 'abdomen') return z;
+  return z; // leftArm, rightArm, leftLeg, rightLeg, arm, leg, limb -> desprotegidos
+}
+
+/**
+ * Fração de blindagem ignorada por munição perfurante, sniper ou antimaterial.
+ */
+export function getArmorPiercingBypass(weaponId = '', ammoType = '', isZombie = false) {
+  if (isZombie) return 0;
+  const w = String(weaponId || '').toLowerCase();
+  const a = String(ammoType || '').toLowerCase();
+  if (w === 'heavy_sniper' || a === '50bmg' || a === 'antimaterial') return 0.78;
+  if (w === 'sniper_rifle' || w === 'dmr_m110' || w === 'plasma_rifle' || a === '308' || a === 'plasma' || a === 'ap') return 0.38;
+  if (w === 'ak_rifle' || w === 'mdr_rifle' || w === 'heavy_lmg' || a === '762') return 0.20;
+  if (w === 'assault_rifle' || a === '556') return 0.12;
+  return 0;
+}
+
+/**
+ * Calcula dano final após capacete/colete, desgaste de durabilidade e quebra em 0.
+ * Regras:
+ * - Pescoço, braços e pernas NÃO são protegidos.
+ * - Durabilidade reduz a proteção efetiva proporcionalmente e quebra o item ao atingir 0.
+ * - Munição perfurante/sniper/antimaterial ignora parte da proteção; Barrett (.50) na cabeça/tórax continua letal.
+ * - Ataques de zumbi também têm dano reduzido em áreas protegidas.
+ */
+export function computeArmorDamage({
+  rawDamage = 0,
+  hitZone = 'chest',
+  helmet = null,
+  vest = null,
+  weaponId = '',
+  ammoType = '',
+  isZombie = false
+} = {}) {
+  const dmgIn = Math.max(0, Number(rawDamage) || 0);
+  const zone = normalizeArmorZone(hitZone);
+  if (dmgIn <= 0) {
+    return {
+      finalDamage: 0,
+      absorbed: 0,
+      armorSlotHit: null,
+      armorId: null,
+      prevDurability: 0,
+      newDurability: 0,
+      broken: false,
+      effectiveReduction: 0,
+      zone
+    };
+  }
+
+  // Pescoço, braços e pernas nunca são protegidos
+  let piece = null;
+  let slotHit = null;
+  if (zone === 'head' && helmet && helmet.id) {
+    piece = helmet;
+    slotHit = 'helmet';
+  } else if ((zone === 'chest' || zone === 'abdomen') && vest && vest.id) {
+    piece = vest;
+    slotHit = 'vest';
+  }
+
+  const def = piece ? getArmorDef(piece.id) : null;
+  if (!def || !def.protects.includes(zone)) {
+    return {
+      finalDamage: Math.max(1, Math.round(dmgIn)),
+      absorbed: 0,
+      armorSlotHit: null,
+      armorId: null,
+      prevDurability: 0,
+      newDurability: 0,
+      broken: false,
+      effectiveReduction: 0,
+      zone
+    };
+  }
+
+  const maxDur = Math.max(1, Number(piece.maxDurability) || def.maxDurability);
+  const prevDur = Math.max(0, Math.min(maxDur, Number.isFinite(piece.durability) ? piece.durability : maxDur));
+  if (prevDur <= 0) {
+    return {
+      finalDamage: Math.max(1, Math.round(dmgIn)),
+      absorbed: 0,
+      armorSlotHit: null,
+      armorId: def.id,
+      prevDurability: 0,
+      newDurability: 0,
+      broken: false,
+      effectiveReduction: 0,
+      zone
+    };
+  }
+
+  const durRatio = prevDur / maxDur;
+  const apBypass = getArmorPiercingBypass(weaponId, ammoType, isZombie);
+  // Proteção cai conforme a durabilidade diminui (45%..100% da redução nominal)
+  const conditionFactor = 0.45 + 0.55 * durRatio;
+  const effectiveReduction = Math.max(0, Math.min(0.85, def.reduction * conditionFactor * (1 - apBypass)));
+
+  let finalDamage = Math.max(1, Math.round(dmgIn * (1 - effectiveReduction)));
+
+  // Regra explícita: Barrett (.50 BMG / heavy_sniper) na cabeça ou no tórax continua letal (>= 205 contra player 200 HP)
+  if (!isZombie && String(weaponId || '') === 'heavy_sniper' && (zone === 'head' || zone === 'chest') && dmgIn >= 200) {
+    finalDamage = Math.max(finalDamage, 205);
+  }
+
+  const absorbed = Math.max(0, Math.round(dmgIn) - finalDamage);
+  const wearScale = isZombie ? 0.55 : (1 + apBypass * 0.75);
+  const durLoss = Math.max(1, Math.round((absorbed * 0.75 + dmgIn * 0.22) * wearScale));
+  const newDurability = Math.max(0, prevDur - durLoss);
+  const broken = newDurability <= 0;
+
+  return {
+    finalDamage,
+    absorbed,
+    armorSlotHit: slotHit,
+    armorId: def.id,
+    prevDurability: prevDur,
+    newDurability,
+    broken,
+    effectiveReduction: +effectiveReduction.toFixed(4),
+    zone
+  };
+}
+
+/**
+ * Efeito do peso somado do capacete + colete na stamina e na velocidade de corrida.
+ */
+export function computeArmorWeightEffects(helmet = null, vest = null) {
+  const hDef = (helmet && helmet.id && (helmet.durability === undefined || helmet.durability > 0)) ? getArmorDef(helmet.id) : null;
+  const vDef = (vest && vest.id && (vest.durability === undefined || vest.durability > 0)) ? getArmorDef(vest.id) : null;
+  const totalWeightKg = +((hDef ? hDef.weightKg : 0) + (vDef ? vDef.weightKg : 0)).toFixed(2);
+  // Peso máximo combinado = 2.2 + 6.2 = 8.4 kg -> +29% gasto stamina, -15% regen, -10% sprint
+  const staminaDrainMult = +(1 + totalWeightKg * 0.035).toFixed(3);
+  const staminaRegenMult = +Math.max(0.75, 1 - totalWeightKg * 0.018).toFixed(3);
+  const sprintSpeedMult = +Math.max(0.86, 1 - totalWeightKg * 0.012).toFixed(3);
+  return {
+    totalWeightKg,
+    staminaDrainMult,
+    staminaRegenMult,
+    sprintSpeedMult
+  };
+}
+
+/* ============================================================================
+   ARQUITETURA DE ESCADAS MULTI-ANDARES & NAVEGAÇÃO VERTICAL DE ZUMBIS
+   ============================================================================ */
+
+/**
+ * Calcula exatamente as lajes de piso superior ao redor do vão de escada (sem sobrepor o vão
+ * e sem deixar fresta entre o último degrau e o patamar superior).
+ */
+export function computeStairwellSlabLayout({
+  W,
+  D,
+  wT = 0.22,
+  stairX,
+  stairW,
+  stairZStart,
+  stepCount,
+  stepDepth,
+  wellPadX = 0.10,
+  headroomLeadZ = -0.02
+}) {
+  const innerMinX = -W * 0.5 + wT;
+  const innerMaxX = W * 0.5 - wT;
+  const innerMinZ = -D * 0.5 + wT;
+  const innerMaxZ = D * 0.5 - wT;
+  const innerD = Math.max(0.5, innerMaxZ - innerMinZ);
+
+  const stairZEnd = stairZStart - stepCount * stepDepth;
+  const wellMinX = innerMinX;
+  const wellMaxX = Math.min(innerMaxX - 0.8, Math.max(wellMinX + stairW + 0.04, stairX + stairW * 0.5 + wellPadX));
+  // O patamar traseiro encosta exatamente no topo do último degrau (zero vão aberto para cair!)
+  const wellMinZ = Math.max(innerMinZ + 0.75, Math.min(innerMaxZ - 1.2, stairZEnd + 0.02));
+  // O patamar dianteiro termina rente ao degrau 0 do lance seguinte (>2.5m de pé-direito livre abaixo e zero fresta entre andares 2->3!)
+  const wellMaxZ = Math.min(innerMaxZ, Math.max(wellMinZ + 1.4, stairZStart + headroomLeadZ));
+
+  const rightSlabW = innerMaxX - wellMaxX;
+  const rightSlab = rightSlabW > 0.15
+    ? {
+        cx: wellMaxX + rightSlabW * 0.5,
+        cz: 0,
+        w: rightSlabW,
+        d: innerD
+      }
+    : null;
+
+  const wellW = wellMaxX - wellMinX;
+  const wellCx = (wellMinX + wellMaxX) * 0.5;
+
+  const backLandingD = wellMinZ - innerMinZ;
+  const backLanding = backLandingD > 0.15
+    ? {
+        cx: wellCx,
+        cz: innerMinZ + backLandingD * 0.5,
+        w: wellW,
+        d: backLandingD
+      }
+    : null;
+
+  const frontLandingD = innerMaxZ - wellMaxZ;
+  const frontLanding = frontLandingD > 0.22
+    ? {
+        cx: wellCx,
+        cz: wellMaxZ + frontLandingD * 0.5,
+        w: wellW,
+        d: frontLandingD
+      }
+    : null;
+
+  const entryZ = Math.min(innerMaxZ - 0.50, stairZStart + 0.62);
+  const exitZ = Math.max(innerMinZ + 0.45, stairZEnd - 0.55);
+
+  return {
+    well: { minX: wellMinX, maxX: wellMaxX, minZ: wellMinZ, maxZ: wellMaxZ },
+    rightSlab,
+    backLanding,
+    frontLanding,
+    stairZStart,
+    stairZEnd,
+    stairwayLocal: {
+      entryX: stairX,
+      entryZ,
+      bottomX: stairX,
+      bottomZ: stairZStart,
+      topX: stairX,
+      topZ: exitZ,
+      stairW
+    }
+  };
+}
+
+/**
+ * Testa se o ponto (x, z) expandido por `radius` projeta sobre o colisor AABB ou OBB no plano XZ.
+ */
+function _pointInColliderSupportXZ(b, x, z, radius) {
+  if (b.obb) {
+    const o = b.obb;
+    const dx = x - o.cx;
+    const dz = z - o.cz;
+    const lx = dx * o.ux + dz * o.uz;
+    const lz = dx * o.vx + dz * o.vz;
+    return Math.abs(lx) <= (o.hx + radius) && Math.abs(lz) <= (o.hz + radius);
+  }
+  return x >= (b.minX - radius) && x <= (b.maxX + radius) && z >= (b.minZ - radius) && z <= (b.maxZ + radius);
+}
+
+/**
+ * Resolve a altura de piso suportada por terreno + degraus + lajes superiores para qualquer entidade
+ * (zumbis, NPCs), respeitando `stepH` para subir escadas sem teleportar através de tetos!
+ */
+export function computeEntitySupportedFloorY({
+  curY = 0,
+  terrainY = 0,
+  colliders = [],
+  x = 0,
+  z = 0,
+  radius = 0.28,
+  stepH = 0.54,
+  ignoreVehicleId = null
+} = {}) {
+  let floorH = Number.isFinite(terrainY) ? terrainY : 0;
+  const maxStepY = (Number.isFinite(curY) ? curY : floorH) + stepH + 0.08;
+  for (let i = 0; i < colliders.length; i++) {
+    const b = colliders[i];
+    if (!b || !b.active) continue;
+    if (ignoreVehicleId && b.isVehicleId === ignoreVehicleId) continue;
+    if (b.isDoorCollider || b.isWindowCollider) continue;
+    if (b.maxY > maxStepY || b.maxY < floorH) continue;
+    if (_pointInColliderSupportXZ(b, x, z, radius)) {
+      floorH = b.maxY;
+    }
+  }
+  return floorH;
+}
+
+/**
+ * Escolhe o waypoint vertical (entrada/topo de escada) quando o zumbi e o alvo estão em andares diferentes.
+ * Retorna `null` quando ambos estão no mesmo pavimento (navegação 2D normal).
+ */
+export function selectZombieVerticalWaypoint(zombiePos, targetPos, stairways) {
+  if (!zombiePos || !targetPos || !Array.isArray(stairways) || stairways.length === 0) return null;
+  const dy = targetPos.y - zombiePos.y;
+  if (Math.abs(dy) <= 1.35) return null;
+  const goingUp = dy > 0;
+
+  let best = null;
+  let bestScore = Infinity;
+
+  for (let i = 0; i < stairways.length; i++) {
+    const sw = stairways[i];
+    if (!sw || !sw.bottom || !sw.top) continue;
+    const startPt = goingUp ? sw.bottom : sw.top;
+    const endPt = goingUp ? sw.top : sw.bottom;
+    const entryPt = goingUp ? (sw.entry || sw.bottom) : sw.top;
+
+    // Garante que o lance realmente leve o zumbi na direção vertical necessária (evita travar no lance inferior no 2º->3º andar!)
+    if (goingUp && endPt.y <= zombiePos.y + 0.75) continue;
+    if (!goingUp && endPt.y >= zombiePos.y - 0.75) continue;
+
+    // Verifica se o lance de escada está acessível a partir do andar atual do zumbi
+    const floorDiffStart = Math.abs(startPt.y - zombiePos.y);
+    const onThisFlight = goingUp
+      ? (zombiePos.y >= (sw.minY - 0.55) && zombiePos.y < (sw.maxY - 0.55))
+      : (zombiePos.y <= (sw.maxY + 0.55) && zombiePos.y > (sw.minY + 0.55));
+    if (floorDiffStart > 1.55 && !onThisFlight) continue;
+
+    // Distância até o pé da escada + distância do topo da escada até o alvo (garante escolher o prédio certo!)
+    const dToEntry = Math.hypot(entryPt.x - zombiePos.x, entryPt.z - zombiePos.z);
+    const dExitToTarget = Math.hypot(targetPos.x - endPt.x, targetPos.z - endPt.z);
+    if (dToEntry > 44 || dExitToTarget > 38) continue;
+
+    // Projeta posição do zumbi no eixo da escada para detectar se ele já está subindo/descendo o lance
+    const segX = endPt.x - startPt.x;
+    const segZ = endPt.z - startPt.z;
+    const segLenSq = segX * segX + segZ * segZ;
+    const segLen = Math.sqrt(segLenSq) || 1;
+    const relX = zombiePos.x - startPt.x;
+    const relZ = zombiePos.z - startPt.z;
+    const projT = segLenSq > 1e-4 ? (relX * segX + relZ * segZ) / segLenSq : 0;
+    const clampedT = Math.max(0, Math.min(1, projT));
+    const closestX = startPt.x + segX * clampedT;
+    const closestZ = startPt.z + segZ * clampedT;
+    const lateralDist = Math.hypot(zombiePos.x - closestX, zombiePos.z - closestZ);
+    const halfStairW = Math.max(0.75, (sw.stairW || 1.45) * 0.55);
+
+    const alreadyClimbing = projT >= -0.18 && projT <= 1.08 && lateralDist <= halfStairW + 0.35 && onThisFlight;
+    const score = (alreadyClimbing ? -8 : 0) + dToEntry + dExitToTarget * 0.85;
+
+    if (score < bestScore) {
+      bestScore = score;
+      if (alreadyClimbing) {
+        // Mira um ponto à frente no eixo central da escada (evita escorregar para o lado)
+        const aheadT = Math.min(1.0, Math.max(0.12, projT + (1.35 / segLen)));
+        const aimX = startPt.x + segX * aheadT;
+        const aimZ = startPt.z + segZ * aheadT;
+        const aimY = startPt.y + (endPt.y - startPt.y) * aheadT;
+        best = { x: aimX, z: aimZ, y: aimY, phase: 'climb', direct: true, goingUp, stairway: sw };
+      } else if (dToEntry < 1.25 && floorDiffStart <= 1.15) {
+        best = { x: endPt.x, z: endPt.z, y: endPt.y, phase: 'climb', direct: true, goingUp, stairway: sw };
+      } else {
+        best = { x: entryPt.x, z: entryPt.z, y: entryPt.y, phase: 'approach', direct: false, goingUp, stairway: sw };
+      }
+    }
+  }
+
+  return best;
+}
+
+
+
 

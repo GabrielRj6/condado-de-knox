@@ -42,6 +42,7 @@
     PING: 'ping',                       // cliente → host
     PONG: 'pong',                       // host → cliente
     RESUME_READY: 'resume_ready',       // cliente → host (terminou o loading, pode soltar o jogador)
+    WORLD_BATCH: 'world_batch',         // host → cliente (lote adicional de diffs de chunks quando o mundo é grande)
     PART: 'part'                        // pedaço de mensagem grande
   });
   const MSG_TYPES = new Set(Object.values(MSG));
@@ -55,6 +56,7 @@
     maxSavesPerRoom: 200,
     heartbeatIntervalMs: 3000,
     heartbeatTimeoutMs: 10000,               // sem ouvir o cliente por este tempo = queda
+    handshakeTimeoutMs: 20000,               // tempo máximo esperando resposta inicial do host (hello -> resume/new)
     autosaveIntervalMs: 7000,                // salva jogadores "sujos" a cada ~7 s
     offlineDecayPerSec: { food: 0.01, water: 0.015 }, // só usado se survivalDecayWhileOffline === 'running'
     closeDelayMs: 1500                       // espera antes de fechar conexão recusada/derrubada
@@ -491,6 +493,8 @@
     const state = { phase: 'idle' }; // idle | hello | loading | playing | closed
     let timer = null;
     let lastPong = null;
+    let lastBeatAt = null;
+    let helloSentAt = null;
 
     function emit(name, arg) {
       const f = handlers[name];
@@ -499,13 +503,33 @@
     }
     function beat() {
       if (state.phase === 'closed') return;
-      if (lastPong !== null && now() - lastPong > rules.heartbeatTimeoutMs) { stopTimer(); emit('onTimeout'); return; }
-      send({ t: MSG.PING, c: now() });
+      const t = now();
+      const stallThreshold = Math.max(rules.heartbeatIntervalMs * 2.5, 6500);
+      // Se a própria thread principal congelou (geração de mundo / compilação), renova lastPong em vez de desconectar em falso
+      if (lastBeatAt !== null && t - lastBeatAt > stallThreshold) {
+        const stallDelta = t - lastBeatAt;
+        lastPong = t;
+        if (helloSentAt !== null) helloSentAt += stallDelta;
+        lastBeatAt = t;
+        send({ t: MSG.PING, c: t });
+        return;
+      }
+      lastBeatAt = t;
+      if (state.phase === 'hello' && helloSentAt !== null && rules.handshakeTimeoutMs > 0 && t - helloSentAt > rules.handshakeTimeoutMs) {
+        stopTimer();
+        emit('onHandshakeTimeout', { elapsedMs: t - helloSentAt });
+        return;
+      }
+      if (lastPong !== null && t - lastPong > rules.heartbeatTimeoutMs) { stopTimer(); emit('onTimeout'); return; }
+      send({ t: MSG.PING, c: t });
     }
     function stopTimer() { if (timer) { clearInterval(timer); timer = null; } }
     function start() {
       state.phase = 'hello';
-      lastPong = now();
+      const t = now();
+      lastPong = t;
+      lastBeatAt = t;
+      helloSentAt = t;
       const nick = typeof opts.nick === 'function' ? opts.nick() : opts.nick;
       send(identity.buildHello({ nick: nick, version: opts.version }));
       if (opts.autoHeartbeat !== false && !timer) timer = setInterval(beat, rules.heartbeatIntervalMs);
@@ -513,11 +537,12 @@
     function dispatch(m) {
       switch (m.t) {
         case MSG.PONG: lastPong = now(); break;
-        case MSG.RESUME_OK: state.phase = m.instant ? 'playing' : 'loading'; emit('onResumeOk', m); break;
-        case MSG.NEW_CHARACTER: state.phase = 'playing'; emit('onNewCharacter', m); break;
-        case MSG.RESUME_DENIED: state.phase = 'closed'; stopTimer(); emit('onDenied', m); break;
-        case MSG.KICKED_DUPLICATE: state.phase = 'closed'; stopTimer(); emit('onKicked', m); break;
-        case MSG.SERVER_CLOSED: state.phase = 'closed'; stopTimer(); emit('onServerClosed', m); break;
+        case MSG.RESUME_OK: helloSentAt = null; state.phase = m.instant ? 'playing' : 'loading'; emit('onResumeOk', m); break;
+        case MSG.WORLD_BATCH: emit('onWorldBatch', m); break;
+        case MSG.NEW_CHARACTER: helloSentAt = null; state.phase = 'playing'; emit('onNewCharacter', m); break;
+        case MSG.RESUME_DENIED: helloSentAt = null; state.phase = 'closed'; stopTimer(); emit('onDenied', m); break;
+        case MSG.KICKED_DUPLICATE: helloSentAt = null; state.phase = 'closed'; stopTimer(); emit('onKicked', m); break;
+        case MSG.SERVER_CLOSED: helloSentAt = null; state.phase = 'closed'; stopTimer(); emit('onServerClosed', m); break;
         default: break;
       }
     }
@@ -530,7 +555,7 @@
     }
     function sendReady() { state.phase = 'playing'; send({ t: MSG.RESUME_READY }); }
     function stop() { state.phase = 'closed'; stopTimer(); }
-    return { start: start, receive: receive, sendReady: sendReady, stop: stop, state: state, _beat: beat };
+    return { start: start, retry: start, receive: receive, sendReady: sendReady, stop: stop, state: state, _beat: beat };
   }
 
   // ════════════════════════════════════════════════════════════════
@@ -799,6 +824,7 @@
       this._timer = null;
       this._lastAutosave = 0;
       this._lastPrune = this._now();
+      this._lastTickAt = this._now();
     }
 
     // — ciclo do módulo —
@@ -812,11 +838,12 @@
       else if (level !== 'debug' && G && G.console && G.console[level]) G.console[level].apply(G.console, ['[knox-persistence]'].concat(args));
     }
     _send(connId, msg) {
-      if (typeof this.hooks.send !== 'function') return;
+      if (typeof this.hooks.send !== 'function') return false;
       let parts;
       try { parts = splitMessage(msg, this.rules.partChars || LIMITS.partChars); }
-      catch (e) { this._log('error', 'mensagem não enviada:', e.message); return; }
+      catch (e) { this._log('error', 'mensagem não enviada:', e.message); return false; }
       for (const p of parts) { try { this.hooks.send(connId, p); } catch (e) { this._log('warn', 'falha ao enviar', e && e.message); } }
+      return true;
     }
     _closeLater(connId) {
       if (typeof this.hooks.close !== 'function' || connId === this.localConnId) return;
@@ -852,6 +879,71 @@
       let ids = null;
       if (typeof this.hooks.chunksNear === 'function' && pos) { try { ids = this.hooks.chunksNear(pos); } catch (e) { ids = null; } }
       return this.world.snapshotNear(Array.isArray(ids) ? ids : null);
+    }
+    /** Envia RESUME_OK dividindo chunks excedentes em lotes WORLD_BATCH caso o snapshot passe do limite de splitMessage. */
+    _sendResumeWithWorld(connId, basePayload, pos) {
+      const maxPartChars = this.rules.partChars || LIMITS.partChars;
+      const maxPayloadChars = Math.floor(maxPartChars * LIMITS.maxParts * 0.85);
+      const worldSnap = this._worldMsg(pos);
+      const fullMsg = Object.assign({}, basePayload, { world: worldSnap });
+      if (JSON.stringify(fullMsg).length <= maxPayloadChars) {
+        return this._send(connId, fullMsg);
+      }
+
+      // Reduz chunks dentro do RESUME_OK e envia o excedente em lotes seguros WORLD_BATCH
+      const allChunkEntries = Object.entries(worldSnap.chunks || {});
+      const baseWorld = {
+        rev: worldSnap.rev,
+        worldSeed: worldSnap.worldSeed,
+        chunks: {},
+        vehicles: worldSnap.vehicles || [],
+        misc: worldSnap.misc || {}
+      };
+      const firstMsg = Object.assign({}, basePayload, { world: baseWorld });
+      let curChars = JSON.stringify(firstMsg).length;
+      const remaining = [];
+
+      for (const [cid, diff] of allChunkEntries) {
+        const entryCost = cid.length + JSON.stringify(diff).length + 6;
+        if (curChars + entryCost <= maxPayloadChars) {
+          baseWorld.chunks[cid] = diff;
+          curChars += entryCost;
+        } else {
+          remaining.push([cid, diff]);
+        }
+      }
+
+      if (JSON.stringify(firstMsg).length > maxPayloadChars) {
+        baseWorld.chunks = {};
+        baseWorld.vehicles = [];
+      }
+      const sentPrimary = this._send(connId, firstMsg);
+      if (!sentPrimary) return false;
+
+      if (remaining.length > 0) {
+        let batchChunks = {};
+        let batchChars = 64;
+        const flushBatch = () => {
+          if (!Object.keys(batchChunks).length) return;
+          this._send(connId, { t: MSG.WORLD_BATCH, rev: worldSnap.rev, worldSeed: worldSnap.worldSeed, chunks: batchChunks });
+          batchChunks = {};
+          batchChars = 64;
+        };
+        for (const [cid, diff] of remaining) {
+          const cost = cid.length + JSON.stringify(diff).length + 6;
+          if (batchChars + cost > maxPayloadChars && Object.keys(batchChunks).length > 0) {
+            flushBatch();
+          }
+          if (cost <= maxPayloadChars) {
+            batchChunks[cid] = diff;
+            batchChars += cost;
+          } else {
+            this._log('warn', 'chunk diff excedeu limite máximo e foi omitido:', cid, cost);
+          }
+        }
+        flushBatch();
+      }
+      return true;
     }
     _newCharacter(rec, connId, reason, extra) {
       rec.save = null; rec.dead = false; rec.diedWhileOffline = false; rec.deathInfo = null;
@@ -929,7 +1021,7 @@
           if (typeof this.hooks.reattachBody === 'function') {
             try { this.hooks.reattachBody(playerId, connId); } catch (e) { this._log('error', 'reattachBody falhou:', e && e.message); }
           }
-          this._send(connId, { t: MSG.RESUME_OK, instant: true, save: clone(save), world: this._worldMsg(save.pos), worldSeed: this.worldSeed, roomId: this.roomId, serverTime: now });
+          this._sendResumeWithWorld(connId, { t: MSG.RESUME_OK, instant: true, save: clone(save), worldSeed: this.worldSeed, roomId: this.roomId, serverTime: now }, save.pos);
           return { ok: true, action: 'resume', instant: true, playerId: playerId };
         }
         this._newCharacter(rec, connId, 'no_save');
@@ -963,7 +1055,7 @@
         if (typeof this.hooks.onDuplicateRemoved === 'function') { try { this.hooks.onDuplicateRemoved(playerId, rr.removed); } catch (e) { /* ignora */ } }
       }
       rec.save = save; rec.status = 'joining'; rec.dirty = false;
-      this._send(connId, { t: MSG.RESUME_OK, instant: false, save: clone(save), world: this._worldMsg(save.pos), worldSeed: this.worldSeed, roomId: this.roomId, serverTime: now });
+      this._sendResumeWithWorld(connId, { t: MSG.RESUME_OK, instant: false, save: clone(save), worldSeed: this.worldSeed, roomId: this.roomId, serverTime: now }, save.pos);
       return { ok: true, action: 'resume', instant: false, playerId: playerId };
     }
 
@@ -1062,6 +1154,12 @@
     tick(nowArg) {
       if (this.closed) return;
       const now = nowArg !== undefined ? nowArg : this._now();
+      // Se o próprio host congelou durante geração de mundo/mapa, compensa lastHeard para não derrubar convidados em falso
+      if (nowArg === undefined && this._lastTickAt && now - this._lastTickAt > 5000) {
+        const stallDelta = now - this._lastTickAt;
+        for (const c of this.conns.values()) c.lastHeard += stallDelta;
+      }
+      this._lastTickAt = now;
       for (const [connId, c] of Array.from(this.conns.entries())) {
         if (connId === this.localConnId) continue;
         const rec = this.players.get(c.playerId);

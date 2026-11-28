@@ -3,14 +3,30 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { validateRigBoneMap } from './tactical-logic.js';
 
 const V2_BASE_URL = '/assets/v2/';
 const warnedKeys = new Set();
+const _boneMapErrors = new Map();
+const _hbTmpVec = new THREE.Vector3();
+const _hbTmpScale = new THREE.Vector3();
 
 function warnOnce(key, msg) {
   if (warnedKeys.has(key)) return;
   warnedKeys.add(key);
   console.warn(`[AssetLibrary] ${msg}`);
+}
+
+function reportBoneMapError(modelId, validation) {
+  if (!validation || validation.valid) return;
+  const key = String(modelId || 'unknown');
+  if (_boneMapErrors.has(key)) return;
+  const msg = `[Hitbox/Rig ERRO] Modelo '${key}' sem mapa de ossos obrigatório: faltando [${validation.missing.join(', ')}]`;
+  _boneMapErrors.set(key, { modelId: key, missing: validation.missing.slice(), message: msg });
+  console.error(msg);
+  if (typeof globalThis.__knoxOnBoneMapError === 'function') {
+    try { globalThis.__knoxOnBoneMapError(msg, validation); } catch (_) {}
+  }
 }
 
 export function getAssetVersion() {
@@ -125,6 +141,7 @@ function upgradeObjMaterials(obj) {
 // do arsenal; alguns OBJ também precisam de coordenadas para a textura.
 const packSurfaceMaps = new Map();
 const surfaceTextureLoader = new THREE.TextureLoader();
+let _preferredTextureAnisotropy = 8;
 function getPackSurfaceMap(channel, suffix = 'albedo') {
   const key = `${channel}:${suffix}`;
   if (!packSurfaceMaps.has(key)) {
@@ -133,7 +150,10 @@ function getPackSurfaceMap(channel, suffix = 'albedo') {
     const texture = surfaceTextureLoader.load(url);
     texture.colorSpace = suffix === 'albedo' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-    texture.anisotropy = 4;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.generateMipmaps = true;
+    texture.anisotropy = _preferredTextureAnisotropy;
     packSurfaceMaps.set(key, texture);
   }
   return packSurfaceMaps.get(key);
@@ -278,6 +298,13 @@ class RigController {
       lowerArmR: findBone(model, ['LowerArm.R', 'RightForeArm'])
     };
 
+    // Valida mapa de ossos obrigatório (nunca falha em silêncio)
+    this.boneValidation = validateRigBoneMap(this.bones, id);
+    if (!this.boneValidation.valid) {
+      reportBoneMapError(id, this.boneValidation);
+    }
+    this._cachedWorldBones = {};
+
     // Guarda pose de repouso (bind pose) dos ombros e pulsos para estabilizar o IK de 2 mãos contra o balanço dos clips Run/Walk
     this._restShoulderL = this.bones.shoulderL ? this.bones.shoulderL.quaternion.clone() : null;
     this._restShoulderR = this.bones.shoulderR ? this.bones.shoulderR.quaternion.clone() : null;
@@ -345,6 +372,68 @@ class RigController {
     for (let i = 0; i < list.length; i++) {
       list[i].castShadow = want;
     }
+  }
+
+  /**
+   * Atualiza matriz de mundo e skeletons imediatamente antes de um teste balístico,
+   * garantindo que a pose testada seja idêntica à pose desenhada na tela (mesmo sob LOD).
+   */
+  syncPoseForHitbox() {
+    if (this.disposed || !this.group) return false;
+    if (this.group.parent) {
+      this.group.parent.updateMatrixWorld(true);
+    } else {
+      this.group.updateMatrixWorld(true);
+    }
+    const list = this._renderMeshes;
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      if (m && m.isSkinnedMesh && m.skeleton) {
+        m.skeleton.update();
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Extrai as coordenadas de mundo atuais de todos os ossos mapeados e a escala efetiva do rig.
+   */
+  getWorldBonePositions(forceSync = true) {
+    if (this.disposed || !this.group) return null;
+    if (forceSync) this.syncPoseForHitbox();
+    const out = this._cachedWorldBones;
+    const b = this.bones;
+    for (const key in b) {
+      const bone = b[key];
+      if (!bone) {
+        out[key] = null;
+        continue;
+      }
+      bone.getWorldPosition(_hbTmpVec);
+      let slot = out[key];
+      if (!slot) {
+        slot = { x: _hbTmpVec.x, y: _hbTmpVec.y, z: _hbTmpVec.z };
+        out[key] = slot;
+      } else {
+        slot.x = _hbTmpVec.x;
+        slot.y = _hbTmpVec.y;
+        slot.z = _hbTmpVec.z;
+      }
+    }
+    this.model.getWorldScale(_hbTmpScale);
+    const worldScale = (_hbTmpScale.x + _hbTmpScale.y + _hbTmpScale.z) / 3;
+    return {
+      positions: out,
+      worldScale: Number.isFinite(worldScale) && worldScale > 0.1 ? worldScale : (this.meta?.scale || 1.0),
+      valid: this.boneValidation ? this.boneValidation.valid : true
+    };
+  }
+
+  getArmorAttachBones() {
+    return {
+      headBone: this.bones.head || this.bones.neck || null,
+      chestBone: this.bones.chest || this.bones.torso || this.bones.spine || this.bones.abdomen || null
+    };
   }
 
   _restorePostureOverrides() {
@@ -1010,6 +1099,10 @@ export class AssetLibrary {
     this.loadProgress = { loaded: 0, total: 0 };
   }
 
+  getBoneMapErrors() {
+    return Array.from(_boneMapErrors.values());
+  }
+
   isV2() {
     return this.version === 'v2';
   }
@@ -1289,6 +1382,19 @@ export class AssetLibrary {
 
     this._accessoryPromises.set(cacheKey, p);
     return p;
+  }
+
+  setTextureAnisotropy(aniso = 8) {
+    const target = Math.max(1, Math.min(16, Math.round(Number(aniso) || 4)));
+    _preferredTextureAnisotropy = target;
+    for (const tex of packSurfaceMaps.values()) {
+      if (tex && tex.isTexture && tex.anisotropy !== target) {
+        tex.anisotropy = target;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.needsUpdate = true;
+      }
+    }
   }
 
   disposeInstance(inst) {

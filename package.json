@@ -6,8 +6,8 @@
   "scripts": {
     "dev": "node server.mjs",
     "start": "node server.mjs",
-    "build": "node --check server.mjs && node --check api/servers.js",
-    "lint": "node --check server.mjs && node --check api/servers.js",
+    "build": "node --check server.mjs && node --check api/servers.js && node --check public/js/tactical-logic.js && node --check public/js/asset-library.js && node --check public/knox-persistence.js",
+    "lint": "node --check server.mjs && node --check api/servers.js && node --check public/js/tactical-logic.js && node --check public/js/asset-library.js && node --check public/knox-persistence.js",
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {

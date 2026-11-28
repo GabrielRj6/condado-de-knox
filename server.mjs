@@ -1,10 +1,12 @@
 import http from 'http';
 import https from 'https';
+import zlib from 'zlib';
+import crypto from 'crypto';
 import express from 'express';
 import { ExpressPeerServer } from 'peer';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { createRequire } from 'module';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -36,20 +38,264 @@ const HOST = '0.0.0.0';
 
 // Cache autoritativo de World Blueprints (Host -> Servidor -> Clientes)
 // Permite que clientes carreguem o mapa real 100% idêntico ao Host SEM precisar de API Key do Google Maps!
-const worldBlueprints = new Map();
 const MAX_WORLDS = 24;
 const WORLD_TTL_MS = 2 * 60 * 60 * 1000;
 
-function pruneWorlds() {
-  const now = Date.now();
-  for (const [id, entry] of worldBlueprints.entries()) {
-    if (now - entry.updatedAt > WORLD_TTL_MS) worldBlueprints.delete(id);
+export function timingSafeTokenEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function isLocalhostRequest(req) {
+  if (!req) return false;
+  if (req.headers && req.headers['x-forwarded-for']) return false;
+  const remote = String(req.socket?.remoteAddress || req.connection?.remoteAddress || '').trim();
+  const isLocalIp = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+  if (!isLocalIp) return false;
+  const rawHost = String((req.headers && req.headers.host) || '').trim().toLowerCase();
+  if (!rawHost) return true;
+  const hostNoPort = rawHost.startsWith('[')
+    ? rawHost.slice(0, rawHost.indexOf(']') + 1)
+    : rawHost.split(':')[0];
+  return hostNoPort === 'localhost' || hostNoPort === '127.0.0.1' || hostNoPort === '[::1]';
+}
+
+export function createWorldsCache({
+  ttlMs = WORLD_TTL_MS,
+  maxWorlds = MAX_WORLDS,
+  getActiveWorldIds = () => {
+    const active = globalThis.__KNOX_ACTIVE_ROOMS__;
+    const set = new Set();
+    if (active && typeof active.values === 'function') {
+      for (const room of active.values()) {
+        if (room && room.worldId) set.add(String(room.worldId));
+      }
+    }
+    return set;
   }
-  while (worldBlueprints.size > MAX_WORLDS) {
-    const oldestKey = worldBlueprints.keys().next().value;
-    if (!oldestKey) break;
-    worldBlueprints.delete(oldestKey);
+} = {}) {
+  const store = new Map();
+
+  function prune(now = Date.now()) {
+    const activeIds = getActiveWorldIds() || new Set();
+    for (const [id, entry] of store.entries()) {
+      if (activeIds.has(id)) {
+        // Sala ainda ativa: renova validade para nunca expirar durante partida longa
+        if (now - entry.updatedAt > ttlMs * 0.5) entry.updatedAt = now;
+        continue;
+      }
+      if (now - entry.updatedAt > ttlMs) store.delete(id);
+    }
+    while (store.size > maxWorlds) {
+      let evicted = false;
+      for (const id of store.keys()) {
+        if (!activeIds.has(id)) {
+          store.delete(id);
+          evicted = true;
+          break;
+        }
+      }
+      if (!evicted) {
+        const oldestKey = store.keys().next().value;
+        if (!oldestKey) break;
+        store.delete(oldestKey);
+      }
+    }
   }
+
+  function get(id, now = Date.now()) {
+    prune(now);
+    const entry = store.get(id);
+    if (!entry) return null;
+    entry.updatedAt = now;
+    return {
+      worldId: id,
+      worldHash: entry.worldHash,
+      blueprint: entry.blueprint,
+      updatedAt: entry.updatedAt
+    };
+  }
+
+  function set(id, { worldHash, blueprint, hostToken }, now = Date.now()) {
+    prune(now);
+    const cleanToken = typeof hostToken === 'string' ? hostToken.trim().slice(0, 128) : '';
+    if (cleanToken.length < 12) {
+      return { ok: false, status: 403, error: 'Token do host obrigatório para publicar o mundo' };
+    }
+    const existing = store.get(id);
+    if (existing && !timingSafeTokenEqual(existing.hostToken, cleanToken)) {
+      return { ok: false, status: 403, error: 'Apenas o host original pode sobrescrever este mundo' };
+    }
+    store.set(id, {
+      worldHash,
+      blueprint,
+      hostToken: existing ? existing.hostToken : cleanToken,
+      updatedAt: now
+    });
+    prune(now);
+    return { ok: true, status: 200 };
+  }
+
+  return {
+    get,
+    set,
+    prune,
+    has: (id) => store.has(id),
+    size: () => store.size
+  };
+}
+
+const worldsCache = createWorldsCache();
+
+// Cache de escaneamentos OSM por coordenada (evita re-espera de 12–24s na mesma região)
+const osmScanCache = new Map();
+const MAX_OSM_CACHE = 32;
+const OSM_CACHE_TTL_MS = 30 * 60 * 1000;
+
+function makeOsmCacheKey(lat, lng, areaKm2, skipElevation) {
+  return `${Number(lat).toFixed(4)},${Number(lng).toFixed(4)},${Number(areaKm2).toFixed(2)},${skipElevation ? 1 : 0}`;
+}
+
+function getCachedOsmScan(key) {
+  const hit = osmScanCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > OSM_CACHE_TTL_MS) {
+    osmScanCache.delete(key);
+    return null;
+  }
+  return hit.data;
+}
+
+function setCachedOsmScan(key, data) {
+  osmScanCache.set(key, { at: Date.now(), data });
+  while (osmScanCache.size > MAX_OSM_CACHE) {
+    const oldest = osmScanCache.keys().next().value;
+    if (!oldest) break;
+    osmScanCache.delete(oldest);
+  }
+}
+
+export function normalizeOsmText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+export function classifyOsmPrefab(tags = {}, areaApprox = 120, levels = 1) {
+  const bTag = normalizeOsmText(tags.building);
+  const amTag = normalizeOsmText(tags.amenity);
+  const hcTag = normalizeOsmText(tags.healthcare);
+  const shTag = normalizeOsmText(tags.shop);
+  const offTag = normalizeOsmText(tags.office);
+  const luTag = normalizeOsmText(tags.landuse);
+  const leiTag = normalizeOsmText(tags.leisure);
+  const nm = normalizeOsmText(tags.name || tags.brand || tags.operator || '');
+
+  // 1. Cemitério / Necrópole
+  if (
+    luTag === 'cemetery' || amTag === 'grave_yard' ||
+    /\b(cemiterio|necropole|campo santo|memorial da paz)\b/.test(nm)
+  ) {
+    return 'cemetery';
+  }
+  // 2. Farmácia / Drogaria (SEPARADA de Hospital!)
+  if (
+    amTag === 'pharmacy' || hcTag === 'pharmacy' || shTag === 'chemist' || shTag === 'pharmacy' ||
+    /\b(farmacia|drogaria|drogasil|raia|pague menos|extrafarma|panvel|ultrafarma|drogaraia|farma)\b/.test(nm)
+  ) {
+    return 'pharmacy';
+  }
+  // 3. Hospital / Pronto-Socorro / Clínica / UPA
+  if (
+    bTag === 'hospital' || amTag === 'hospital' || amTag === 'clinic' ||
+    hcTag === 'hospital' || hcTag === 'clinic' || hcTag === 'centre' ||
+    /\b(hospital|pronto.?socorro|upa|maternidade|santa casa|clinica|centro medico|beneficencia|ambulancia)\b/.test(nm)
+  ) {
+    return 'hospital';
+  }
+  // 4. Delegacia de Polícia / Batalhão / Segurança Pública
+  if (
+    amTag === 'police' || bTag === 'police' || amTag === 'fire_station' ||
+    /\b(delegacia|policia|seccional|batalhao|guarda municipal|policia militar|policia civil|prf|dp|bombeiros)\b/.test(nm)
+  ) {
+    return 'police';
+  }
+  // 5. Shopping Center / Galeria / Grande Centro Comercial
+  if (
+    bTag === 'mall' || shTag === 'mall' || shTag === 'department_store' ||
+    (bTag === 'retail' && areaApprox > 750) ||
+    /\b(shopping|mall|boulevard|galeria|patio|center|centro comercial)\b/.test(nm)
+  ) {
+    return 'mall';
+  }
+  // 6. Supermercado / Atacarejo / Hipermercado
+  if (
+    shTag === 'supermarket' || bTag === 'supermarket' || amTag === 'supermarket' ||
+    /\b(supermercado|hipermercado|atacadao|atacarejo|carrefour|assai|mateus|lider|extra|pao de acucar|guanabara|mundial|super\s?nosso|hortifruti|mercadinho)\b/.test(nm)
+  ) {
+    return 'supermarket';
+  }
+  // 7. Igreja / Catedral / Templo / Capela
+  if (
+    amTag === 'place_of_worship' || bTag === 'church' || bTag === 'cathedral' || bTag === 'chapel' || bTag === 'temple' ||
+    /\b(igreja|paroquia|catedral|basilica|capela|santuario|templo|assembleia de deus|batista|presbiteriana|catolica|evangelica|matriz|nossa senhora|sao\s+(jose|pedro|paulo|joao|francisco|jorge|lucas|marcos))\b/.test(nm)
+  ) {
+    return 'church';
+  }
+  // 8. Banco / Agência Bancária
+  if (
+    amTag === 'bank' || bTag === 'bank' ||
+    /\b(banco|bradesco|itau|santander|caixa economica|banco do brasil|sicredi|sicoob|banpara|banrisul|safra|agencia bancaria)\b/.test(nm)
+  ) {
+    return 'bank';
+  }
+  // 9. Prédio Público / Prefeitura / Fórum / Tribunal / Correios / Biblioteca
+  if (
+    amTag === 'townhall' || amTag === 'courthouse' || amTag === 'public_building' ||
+    amTag === 'post_office' || amTag === 'library' || amTag === 'community_centre' ||
+    bTag === 'public' || bTag === 'civic' || bTag === 'government' || offTag === 'government' ||
+    /\b(prefeitura|camara|forum|tribunal|secretaria|ministerio|correios|receita federal|inss|detran|defensoria|assembleia|palacio|biblioteca|cartorio|predio publico)\b/.test(nm)
+  ) {
+    return 'public';
+  }
+  // 10. Posto de Combustível
+  if (
+    amTag === 'fuel' || bTag === 'fuel' ||
+    /\b(posto|auto posto|combustivel|shell|ipiranga|petrobras|ale combust|gasolina)\b/.test(nm)
+  ) {
+    return 'gas';
+  }
+  // 11. Estacionamento / Garagem
+  if (
+    amTag === 'parking' || bTag === 'parking' ||
+    /\b(estacionamento|parking|garagem|rotativo)\b/.test(nm)
+  ) {
+    return 'parking';
+  }
+  // 12. Parque / Praça
+  if (leiTag === 'park' || leiTag === 'garden' || leiTag === 'playground' || /\b(praca|parque)\b/.test(nm)) {
+    return 'park';
+  }
+  // 13. Prédios Urbanos / Corporativos / Residenciais altos
+  if (
+    bTag === 'apartments' || bTag === 'office' || bTag === 'hotel' || bTag === 'university' ||
+    bTag === 'school' || bTag === 'industrial' || amTag === 'school' || amTag === 'university' ||
+    levels >= 3 || areaApprox > 360
+  ) {
+    return 'building';
+  }
+  // 14. Comércios / Lojas / Restaurantes
+  if (
+    bTag === 'commercial' || bTag === 'retail' ||
+    shTag || amTag === 'restaurant' || amTag === 'cafe'
+  ) {
+    return 'shop';
+  }
+  return 'house';
 }
 
 function readDotEnvKey() {
@@ -215,7 +461,8 @@ async function fetchOsmElementsViaV06(sq) {
   const trySingle = sq.sideM <= 1150;
   if (trySingle) {
     try {
-      return await fetchOsmApiV06Bbox(sq.west, sq.south, sq.east, sq.north, 12000);
+      const elements = await fetchOsmApiV06Bbox(sq.west, sq.south, sq.east, sq.north, 12000);
+      return { elements, failedQuads: 0, totalQuads: 1, warnings: [] };
     } catch (err) {
       if (err.status !== 400) throw err;
       // HTTP 400 = >50k nodes (megacidade muito densa) -> divide em 2x2 quadrantes!
@@ -224,35 +471,60 @@ async function fetchOsmElementsViaV06(sq) {
   const midLat = (sq.south + sq.north) * 0.5;
   const midLng = (sq.west + sq.east) * 0.5;
   const quads = [
-    [sq.west, sq.south, midLng, midLat],
-    [midLng, sq.south, sq.east, midLat],
-    [sq.west, midLat, midLng, sq.north],
-    [midLng, midLat, sq.east, sq.north]
+    { label: 'SW', bbox: [sq.west, sq.south, midLng, midLat] },
+    { label: 'SE', bbox: [midLng, sq.south, sq.east, midLat] },
+    { label: 'NW', bbox: [sq.west, midLat, midLng, sq.north] },
+    { label: 'NE', bbox: [midLng, midLat, sq.east, sq.north] }
   ];
-  const settled = await Promise.allSettled(
-    quads.map(([w, s, e, n]) => fetchOsmApiV06Bbox(w, s, e, n, 12000))
-  );
   const dedup = new Map();
   let okCount = 0;
-  for (const res of settled) {
-    if (res.status === 'fulfilled' && Array.isArray(res.value)) {
-      okCount++;
-      for (const el of res.value) {
-        dedup.set(`${el.type}:${el.id}`, el);
+  let failed = [];
+
+  const runBatch = async (list) => {
+    const settled = await Promise.allSettled(
+      list.map((q) => fetchOsmApiV06Bbox(q.bbox[0], q.bbox[1], q.bbox[2], q.bbox[3], 12000))
+    );
+    const nextFailed = [];
+    for (let i = 0; i < settled.length; i++) {
+      const res = settled[i];
+      if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+        okCount++;
+        for (const el of res.value) {
+          dedup.set(`${el.type}:${el.id}`, el);
+        }
+      } else {
+        nextFailed.push(list[i]);
       }
     }
+    return nextFailed;
+  };
+
+  failed = await runBatch(quads);
+  // Retenta 1 vez os quadrantes que falharam antes de aceitar mapa parcial
+  if (failed.length > 0 && failed.length < quads.length) {
+    await new Promise((r) => setTimeout(r, 350));
+    failed = await runBatch(failed);
   }
+
   if (okCount === 0) throw new Error('OSM v0.6 quadrantes indisponíveis');
-  return Array.from(dedup.values());
+  const warnings = failed.length > 0
+    ? [`OSM parcial: ${okCount}/${quads.length} quadrantes carregados (falharam: ${failed.map((q) => q.label).join(', ')})`]
+    : [];
+  return { elements: Array.from(dedup.values()), failedQuads: failed.length, totalQuads: quads.length, warnings };
 }
 
 async function fetchOverpassMapData(sq, centerLat, centerLng) {
   let elements = null;
   let lastErr = null;
+  let partialWarnings = [];
 
   // 1. Fonte Primária: API Oficial OpenStreetMap v0.6 (~1s, sem timeout do Overpass!)
   try {
-    elements = await fetchOsmElementsViaV06(sq);
+    const v06 = await fetchOsmElementsViaV06(sq);
+    elements = v06.elements;
+    if (Array.isArray(v06.warnings) && v06.warnings.length > 0) {
+      partialWarnings = v06.warnings;
+    }
   } catch (err) {
     lastErr = err;
   }
@@ -343,119 +615,6 @@ out skel qt;`;
   ]);
   const VALID_POI_SHOPS = new Set(['mall', 'department_store', 'chemist', 'pharmacy', 'supermarket', 'convenience']);
 
-  const classifyOsmPrefab = (tags, areaApprox = 120, levels = 1) => {
-    const bTag = String(tags.building || '').toLowerCase();
-    const amTag = String(tags.amenity || '').toLowerCase();
-    const hcTag = String(tags.healthcare || '').toLowerCase();
-    const shTag = String(tags.shop || '').toLowerCase();
-    const offTag = String(tags.office || '').toLowerCase();
-    const luTag = String(tags.landuse || '').toLowerCase();
-    const leiTag = String(tags.leisure || '').toLowerCase();
-    const nm = String(tags.name || tags.brand || tags.operator || '').toLowerCase();
-
-    // 1. Cemitério / Necrópole
-    if (
-      luTag === 'cemetery' || amTag === 'grave_yard' ||
-      /\b(cemit[eé]rio|necr[oó]pole|campo santo|memorial da paz)\b/i.test(nm)
-    ) {
-      return 'cemetery';
-    }
-    // 2. Farmácia / Drogaria (SEPARADA de Hospital!)
-    if (
-      amTag === 'pharmacy' || hcTag === 'pharmacy' || shTag === 'chemist' || shTag === 'pharmacy' ||
-      /\b(farm[aá]cia|drogaria|drogasil|raia|pague menos|extrafarma|panvel|ultrafarma|drogaraia|farma)\b/i.test(nm)
-    ) {
-      return 'pharmacy';
-    }
-    // 3. Hospital / Pronto-Socorro / Clínica / UPA
-    if (
-      bTag === 'hospital' || amTag === 'hospital' || amTag === 'clinic' ||
-      hcTag === 'hospital' || hcTag === 'clinic' || hcTag === 'centre' ||
-      /\b(hospital|pronto.?socorro|upa\b|maternidade|santa casa|cl[ií]nica|centro m[eé]dico|benefic[eê]ncia|ambul[aâ]ncia)\b/i.test(nm)
-    ) {
-      return 'hospital';
-    }
-    // 4. Delegacia de Polícia / Batalhão / Segurança Pública
-    if (
-      amTag === 'police' || bTag === 'police' || amTag === 'fire_station' ||
-      /\b(delegacia|pol[ií]cia|seccional|batalh[aã]o|guarda municipal|policia militar|policia civil|prf\b|dp\b|bombeiros)\b/i.test(nm)
-    ) {
-      return 'police';
-    }
-    // 5. Shopping Center / Galeria / Grande Centro Comercial
-    if (
-      bTag === 'mall' || shTag === 'mall' || shTag === 'department_store' ||
-      (bTag === 'retail' && areaApprox > 750) ||
-      /\b(shopping|mall|boulevard|galeria|p[aá]tio|center\b|centro comercial)\b/i.test(nm)
-    ) {
-      return 'mall';
-    }
-    // 6. Supermercado / Atacarejo / Hipermercado
-    if (
-      shTag === 'supermarket' || bTag === 'supermarket' || amTag === 'supermarket' ||
-      /\b(supermercado|hipermercado|atacad[aã]o|atacarejo|carrefour|assa[ií]|mateus|l[ií]der|extra\b|p[aã]o de a[çc][uú]car|guanabara|mundial|super\s?nosso|hortifruti|mercadinho)\b/i.test(nm)
-    ) {
-      return 'supermarket';
-    }
-    // 7. Igreja / Catedral / Templo / Capela
-    if (
-      amTag === 'place_of_worship' || bTag === 'church' || bTag === 'cathedral' || bTag === 'chapel' || bTag === 'temple' ||
-      /\b(igreja|par[oó]quia|catedral|bas[ií]lica|capela|santu[aá]rio|templo|assembleia de deus|batista|presbiteriana|cat[oó]lica|evang[eé]lica|matriz\b|nossa senhora|s[aã]o\s+(jos[eé]|pedro|paulo|jo[aã]o|francisco|jorge|lucas|marcos))\b/i.test(nm)
-    ) {
-      return 'church';
-    }
-    // 8. Banco / Agência Bancária
-    if (
-      amTag === 'bank' || bTag === 'bank' ||
-      /\b(banco\b|bradesco|ita[uú]|santander|caixa econ[oô]mica|banco do brasil|sicredi|sicoob|banpar[aá]|banrisul|safra|ag[eê]ncia banc[aá]ria)\b/i.test(nm)
-    ) {
-      return 'bank';
-    }
-    // 9. Prédio Público / Prefeitura / Fórum / Tribunal / Correios / Biblioteca
-    if (
-      amTag === 'townhall' || amTag === 'courthouse' || amTag === 'public_building' ||
-      amTag === 'post_office' || amTag === 'library' || amTag === 'community_centre' ||
-      bTag === 'public' || bTag === 'civic' || bTag === 'government' || offTag === 'government' ||
-      /\b(prefeitura|c[aâ]mara|f[oó]rum|tribunal|secretaria|minist[eé]rio|correios|receita federal|inss\b|detran|defensoria|assembleia|pal[aá]cio|biblioteca|cart[oó]rio|pr[eé]dio p[uú]blico)\b/i.test(nm)
-    ) {
-      return 'public';
-    }
-    // 10. Posto de Combustível
-    if (
-      amTag === 'fuel' || bTag === 'fuel' ||
-      /\b(posto\b|auto posto|combust[ií]vel|shell|ipiranga|petrobras|ale combust|gasolina)\b/i.test(nm)
-    ) {
-      return 'gas';
-    }
-    // 11. Estacionamento / Garagem
-    if (
-      amTag === 'parking' || bTag === 'parking' ||
-      /\b(estacionamento|parking|garagem|rotativo)\b/i.test(nm)
-    ) {
-      return 'parking';
-    }
-    // 12. Parque / Praça
-    if (leiTag === 'park' || leiTag === 'garden' || leiTag === 'playground' || /\b(pra[çc]a|parque)\b/i.test(nm)) {
-      return 'park';
-    }
-    // 13. Prédios Urbanos / Corporativos / Residenciais altos
-    if (
-      bTag === 'apartments' || bTag === 'office' || bTag === 'hotel' || bTag === 'university' ||
-      bTag === 'school' || bTag === 'industrial' || amTag === 'school' || amTag === 'university' ||
-      levels >= 3 || areaApprox > 360
-    ) {
-      return 'building';
-    }
-    // 14. Comércios / Lojas / Restaurantes
-    if (
-      bTag === 'commercial' || bTag === 'retail' ||
-      shTag || amTag === 'restaurant' || amTag === 'cafe'
-    ) {
-      return 'shop';
-    }
-    return 'house';
-  };
-
   const roads = [];
   const buildings = [];
   const greenAreas = [];
@@ -509,7 +668,7 @@ out skel qt;`;
       if (!DRIVABLE_HIGHWAYS.has(hw)) continue;
       if (hw === 'service' && tags.service === 'parking_aisle') continue;
 
-      const nmLow = String(tags.name || tags.ref || '').toLowerCase();
+      const nmLow = normalizeOsmText(tags.name || tags.ref || '');
       const rawOneway = String(tags.oneway || '').toLowerCase();
       let oneway = 0; // 0 = mão dupla, 1 = mão única no sentido pts[0] -> pts[n-1]
       let reversePts = false;
@@ -527,9 +686,9 @@ out skel qt;`;
       let roadClass = 'street';
       let width = 8.2;
 
-      const isHighwayName = /\b(rod\.?|rodovia|br[-\s]?\d+|sp[-\s]?\d+|pa[-\s]?\d+|mg[-\s]?\d+|rj[-\s]?\d+|estrada|via expressa|marginal|anel vi[aá]rio|freeway|highway)\b/i.test(nmLow);
-      const isAvenueName = /^(av\.?|avenida|alameda|boulevard|blvd|perimetral)\b/i.test(nmLow);
-      const isPassageName = /^(passagem|pass\.?|beco|viela|servid[aã]o|vila\s|condom[ií]nio|alameda\s+interna)\b/i.test(nmLow);
+      const isHighwayName = /\b(rod\.?|rodovia|br[-\s]?\d+|sp[-\s]?\d+|pa[-\s]?\d+|mg[-\s]?\d+|rj[-\s]?\d+|estrada|via expressa|marginal|anel viario|freeway|highway)\b/.test(nmLow);
+      const isAvenueName = /^(av\.?|avenida|alameda|boulevard|blvd|perimetral)\b/.test(nmLow);
+      const isPassageName = /^(passagem|pass\.?|beco|viela|servidao|vila\s|condominio|alameda\s+interna)\b/.test(nmLow);
 
       if (hw === 'motorway' || hw === 'motorway_link' || hw === 'trunk' || hw === 'trunk_link' || isHighwayName) {
         roadClass = 'highway';
@@ -685,7 +844,7 @@ out skel qt;`;
     }
   }
 
-  return { roads, buildings, greenAreas };
+  return { roads, buildings, greenAreas, partialWarnings };
 }
 
 const app = express();
@@ -693,11 +852,142 @@ const certPath = process.env.SSL_CERT || path.join(__dirname, 'certs', 'cert.pem
 const keyPath = process.env.SSL_KEY || path.join(__dirname, 'certs', 'key.pem');
 const hasTlsCerts = Boolean(fs.existsSync(certPath) && fs.existsSync(keyPath));
 const serverProtocol = hasTlsCerts ? 'https' : 'http';
-const server = hasTlsCerts
-  ? https.createServer({ cert: fs.readFileSync(certPath), key: fs.readFileSync(keyPath) }, app)
-  : http.createServer(app);
-app.use('/peerjs', ExpressPeerServer(server, { path: '/' }));
-app.use(async (req, res) => {
+const isDirectServerRun = Boolean(
+  process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+);
+const server = isDirectServerRun
+  ? (hasTlsCerts
+      ? https.createServer({ cert: fs.readFileSync(certPath), key: fs.readFileSync(keyPath) }, app)
+      : http.createServer(app))
+  : null;
+if (server) {
+  app.use('/peerjs', ExpressPeerServer(server, { path: '/' }));
+}
+
+const COMPRESSIBLE_RE = /\.(html|js|mjs|json|css|svg|obj|mtl|txt)$/i;
+const COMPRESSIBLE_CT_RE = /(text\/|application\/javascript|application\/json|image\/svg\+xml)/i;
+
+// Compressão transparente (brotli / gzip) para HTML, JS, JSON, CSS, OBJ/MTL
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'POST') return next();
+  const ae = String(req.headers['accept-encoding'] || '');
+  const useBr = /\bbr\b/i.test(ae);
+  const useGzip = !useBr && /\bgzip\b/i.test(ae);
+  if (!useBr && !useGzip) return next();
+
+  const urlPath = (req.url || '').split('?')[0];
+  const isApiJson = urlPath.startsWith('/api/');
+  const isTextAsset = urlPath === '/' || COMPRESSIBLE_RE.test(urlPath);
+  if (!isApiJson && !isTextAsset) return next();
+
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+  const origWriteHead = res.writeHead.bind(res);
+  let encoder = null;
+  let bypass = false;
+
+  const shouldCompressNow = () => {
+    if (res.statusCode === 304 || res.statusCode === 204) return false;
+    const ce = res.getHeader('Content-Encoding');
+    if (ce) return false;
+    const ct = String(res.getHeader('Content-Type') || '');
+    if (ct && !COMPRESSIBLE_CT_RE.test(ct)) return false;
+    return true;
+  };
+
+  const ensureEncoder = () => {
+    if (bypass || encoder) return;
+    if (!shouldCompressNow()) {
+      bypass = true;
+      return;
+    }
+    res.removeHeader('Content-Length');
+    res.setHeader('Content-Encoding', useBr ? 'br' : 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    encoder = useBr
+      ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+      : zlib.createGzip({ level: 6 });
+    let socketDraining = false;
+    encoder.on('data', (chunk) => {
+      if (!origWrite(chunk)) {
+        socketDraining = true;
+        encoder.pause();
+        res.once('drain', () => {
+          socketDraining = false;
+          if (encoder) encoder.resume();
+        });
+      }
+    });
+    encoder.on('drain', () => {
+      if (!socketDraining) res.emit('drain');
+    });
+    encoder.on('end', () => origEnd());
+    encoder.on('error', () => {
+      try { origEnd(); } catch {}
+    });
+    res.on('close', () => {
+      if (encoder && !encoder.destroyed) encoder.destroy();
+    });
+  };
+
+  let headSent = false;
+  res.writeHead = (statusCode, statusMsg, headers) => {
+    const hdrObj = (typeof statusMsg === 'object' && statusMsg !== null) ? statusMsg : headers;
+    if (hdrObj && typeof hdrObj === 'object') {
+      for (const [k, v] of Object.entries(hdrObj)) res.setHeader(k, v);
+    }
+    res.statusCode = statusCode;
+    if (typeof statusMsg === 'string') res.statusMessage = statusMsg;
+    ensureEncoder();
+    if (!headSent) {
+      headSent = true;
+      return origWriteHead(statusCode, typeof statusMsg === 'string' ? statusMsg : undefined);
+    }
+    return res;
+  };
+
+  res.write = (chunk, encoding, cb) => {
+    ensureEncoder();
+    if (bypass || !encoder) return origWrite(chunk, encoding, cb);
+    return encoder.write(chunk, encoding, cb);
+  };
+
+  res.end = (chunk, encoding, cb) => {
+    ensureEncoder();
+    if (bypass || !encoder) return origEnd(chunk, encoding, cb);
+    if (typeof chunk === 'function') {
+      encoder.end(chunk);
+    } else if (chunk !== undefined) {
+      encoder.end(chunk, encoding, cb);
+    } else {
+      encoder.end(cb);
+    }
+    return res;
+  };
+
+  next();
+});
+
+// Arquivos estáticos (/vendor/* e public/) via express.static com ETag, Last-Modified e MIME preservados
+const HEAVY_EXTS = new Set(['.glb', '.gltf', '.obj', '.mtl', '.png', '.jpg', '.jpeg', '.webp', '.svg', '.ico', '.fbx']);
+function makeStaticOpts(isVendor) {
+  return {
+    etag: true,
+    lastModified: true,
+    index: isVendor ? false : 'index.html',
+    setHeaders: (res, filePath) => {
+      const ext = path.extname(filePath).toLowerCase();
+      if (MIME[ext]) res.setHeader('Content-Type', MIME[ext]);
+      const isHeavy = isVendor || HEAVY_EXTS.has(ext);
+      res.setHeader('Cache-Control', isHeavy ? 'public, max-age=86400' : 'no-cache');
+    }
+  };
+}
+app.use('/vendor/three', express.static(path.join(__dirname, 'node_modules', 'three'), makeStaticOpts(true)));
+app.use('/vendor/leaflet', express.static(path.join(__dirname, 'node_modules', 'leaflet'), makeStaticOpts(true)));
+app.use('/vendor/peerjs', express.static(path.join(__dirname, 'node_modules', 'peerjs'), makeStaticOpts(true)));
+
+app.use(async (req, res, next) => {
   let urlObj;
   let pathname;
   try {
@@ -713,7 +1003,7 @@ app.use(async (req, res) => {
     res.writeHead(200, {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type'
+      'Access-Control-Allow-Headers': 'Content-Type, X-Knox-Host-Token'
     });
     res.end();
     return;
@@ -721,7 +1011,19 @@ app.use(async (req, res) => {
 
   if (pathname === '/api/maps-config') {
     const apiKey = readDotEnvKey();
-    sendJson(res, 200, { configured: Boolean(apiKey), apiKey });
+    const localHost = isLocalhostRequest(req);
+    if (!localHost) {
+      // Convidados remotos nunca recebem a chave do Google Maps; o mapa é sincronizado por /api/worlds
+      sendJson(res, 200, {
+        ok: true,
+        configured: Boolean(apiKey),
+        apiKey: '',
+        isLocalHost: false,
+        guestSharedViaWorlds: true
+      });
+      return;
+    }
+    sendJson(res, 200, { ok: true, configured: Boolean(apiKey), apiKey, isLocalHost: true });
     return;
   }
 
@@ -771,20 +1073,36 @@ app.use(async (req, res) => {
         return;
       }
 
+      const cacheKey = makeOsmCacheKey(lat, lng, areaKm2, skipElevation);
+      const cached = getCachedOsmScan(cacheKey);
+      if (cached) {
+        sendJson(res, 200, Object.assign({}, cached, { cached: true }));
+        return;
+      }
+
       const sq = getBoundsSquare(lat, lng, areaKm2);
       const [osmRes, elevRes] = await Promise.allSettled([
         fetchOverpassMapData(sq, lat, lng),
         skipElevation ? Promise.resolve(null) : fetchOpenMeteoElevationGrid(sq, 17)
       ]);
 
-      const osmData = osmRes.status === 'fulfilled'
+      const osmFailed = osmRes.status === 'rejected';
+      const osmData = !osmFailed
         ? osmRes.value
-        : { roads: [], buildings: [], greenAreas: [], osmError: String(osmRes.reason?.message || osmRes.reason) };
+        : { roads: [], buildings: [], greenAreas: [], partialWarnings: [], osmError: String(osmRes.reason?.message || osmRes.reason) };
 
       const elevData = elevRes.status === 'fulfilled' ? elevRes.value : null;
+      const warnings = [
+        osmFailed ? `OpenStreetMap indisponível: ${osmRes.reason?.message || 'timeout'}` : null,
+        ...(Array.isArray(osmData.partialWarnings) ? osmData.partialWarnings : []),
+        elevRes.status === 'rejected' ? `Elevação: ${elevRes.reason?.message || 'timeout'}` : null
+      ].filter(Boolean);
 
-      sendJson(res, 200, {
-        ok: true,
+      const payload = {
+        ok: !osmFailed,
+        osmFailed,
+        partial: Array.isArray(osmData.partialWarnings) && osmData.partialWarnings.length > 0,
+        cached: false,
         centerLat: lat,
         centerLng: lng,
         areaKm2,
@@ -794,30 +1112,30 @@ app.use(async (req, res) => {
         buildings: osmData.buildings,
         greenAreas: osmData.greenAreas,
         elevation: elevData,
-        warnings: [
-          osmRes.status === 'rejected' ? `Overpass: ${osmRes.reason?.message || 'timeout'}` : null,
-          elevRes.status === 'rejected' ? `Elevação: ${elevRes.reason?.message || 'timeout'}` : null
-        ].filter(Boolean)
-      });
+        warnings
+      };
+      if (!osmFailed && !payload.partial) {
+        setCachedOsmScan(cacheKey, payload);
+      }
+      sendJson(res, osmFailed ? 502 : 200, payload);
     } catch (err) {
-      sendJson(res, 500, { error: 'Falha ao escanear área OpenStreetMap', detail: String(err.message || err) });
+      sendJson(res, 500, { ok: false, error: 'Falha ao escanear área OpenStreetMap', detail: String(err.message || err) });
     }
     return;
   }
 
   // Armazenamento e Validação de World Blueprints (Host <-> Cliente sincronizados 1:1!)
   if (pathname === '/api/worlds') {
-    pruneWorlds();
     if (req.method === 'GET') {
       const id = (urlObj.searchParams.get('id') || '').trim();
-      if (!id || !worldBlueprints.has(id)) {
+      const entry = id ? worldsCache.get(id) : null;
+      if (!entry) {
         sendJson(res, 404, { error: 'World blueprint não encontrado' });
         return;
       }
-      const entry = worldBlueprints.get(id);
       sendJson(res, 200, {
         ok: true,
-        worldId: id,
+        worldId: entry.worldId,
         worldHash: entry.worldHash,
         blueprint: entry.blueprint
       });
@@ -830,83 +1148,64 @@ app.use(async (req, res) => {
         const body = JSON.parse(raw || '{}');
         const worldId = String(body.worldId || '').slice(0, 80).trim();
         const worldHash = String(body.worldHash || '').slice(0, 40).trim();
+        const hostToken = String(body.hostToken || req.headers['x-knox-host-token'] || '').slice(0, 128).trim();
         const bp = body.blueprint;
 
         if (!worldId || !worldHash || !bp || typeof bp !== 'object' || !Number.isFinite(bp.sideM)) {
           sendJson(res, 400, { error: 'Blueprint inválido ou incompleto' });
           return;
         }
-        worldBlueprints.set(worldId, {
-          worldHash,
-          blueprint: bp,
-          updatedAt: Date.now()
-        });
-        pruneWorlds();
+        const stored = worldsCache.set(worldId, { worldHash, blueprint: bp, hostToken });
+        if (!stored.ok) {
+          sendJson(res, stored.status || 403, { error: stored.error });
+          return;
+        }
         sendJson(res, 200, { ok: true, worldId, worldHash, bytes: raw.length });
       } catch (err) {
-        sendJson(res, 400, { error: 'Erro ao salvar blueprint do mundo', detail: String(err.message || err) });
+        const status = err && err.message === 'Payload too large' ? 413 : 400;
+        sendJson(res, status, { error: 'Erro ao salvar blueprint do mundo', detail: String(err.message || err) });
       }
       return;
     }
   }
 
   if (pathname === '/api/servers') {
-    let rawBody = '';
-    req.on('data', (c) => { rawBody += c; });
-    req.on('end', () => {
+    try {
+      const rawBody = await readRequestBody(req, 128 * 1024);
       req.body = rawBody;
       const fakeRes = {
         setHeader: (k, v) => res.setHeader(k, v),
         status: (code) => ({
           json: (obj) => {
             res.statusCode = code;
-            res.setHeader('Content-Type', 'application/json');
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
             res.end(JSON.stringify(obj));
           },
           end: () => { res.statusCode = code; res.end(); }
         })
       };
-      try {
-        apiServersHandler(req, fakeRes);
-      } catch {
-        res.statusCode = 400;
-        res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ error: 'Invalid request body' }));
-      }
-    });
+      apiServersHandler(req, fakeRes);
+    } catch (err) {
+      const status = err && err.message === 'Payload too large' ? 413 : 400;
+      sendJson(res, status, { error: status === 413 ? 'Corpo da requisição excede o limite (128 KB)' : 'Invalid request body' });
+    }
     return;
   }
 
-  const relPath = pathname === '/' ? '/index.html' : pathname;
-  const vendor = /^\/vendor\/(three|leaflet|peerjs)\/(.+)$/.exec(relPath);
-  const root = vendor ? path.join(__dirname, 'node_modules', vendor[1]) : path.join(__dirname, 'public');
-  const safePath = path.resolve(root, '.' + (vendor ? '/' + vendor[2] : relPath));
-  if (!safePath.startsWith(root + path.sep)) {
-    res.writeHead(403); res.end('Forbidden'); return;
-  }
+  next();
+});
 
-  fs.stat(safePath, (err, st) => {
-    if (err || !st.isFile()) {
-      res.writeHead(404); res.end('Not found'); return;
-    }
-    const ext = path.extname(safePath).toLowerCase();
-    const isHeavyAsset = vendor || ['.glb', '.gltf', '.obj', '.mtl', '.png', '.jpg', '.jpeg', '.webp', '.svg', '.ico', '.fbx'].includes(ext);
-    res.writeHead(200, {
-      'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Content-Length': st.size,
-      'Cache-Control': isHeavyAsset ? 'public, max-age=86400' : 'no-cache'
-    });
-    if (req.method === 'HEAD') {
-      res.end();
-      return;
-    }
-    fs.createReadStream(safePath).pipe(res);
+app.use(express.static(path.join(__dirname, 'public'), makeStaticOpts(false)));
+app.use((req, res) => {
+  res.writeHead(404);
+  res.end('Not found');
+});
+
+if (isDirectServerRun && server) {
+  server.listen(PORT, HOST, () => {
+    console.log(`\n======================================================`);
+    console.log(`  KNOX // DayZ Survival Server rodando em:`);
+    console.log(`  ${serverProtocol}://${HOST}:${PORT}${hasTlsCerts ? ' (TLS/HTTPS ativo — WebGPU liberado em IP de rede)' : ' (HTTP — convidados via IP usam fallback WebGL2 automático; coloque certs/cert.pem + key.pem para HTTPS)'}`);
+    console.log(`======================================================\n`);
   });
-});
-
-server.listen(PORT, HOST, () => {
-  console.log(`\n======================================================`);
-  console.log(`  KNOX // DayZ Survival Server rodando em:`);
-  console.log(`  ${serverProtocol}://${HOST}:${PORT}${hasTlsCerts ? ' (TLS/HTTPS ativo — WebGPU liberado em IP de rede)' : ' (HTTP — convidados via IP usam fallback WebGL2 automático; coloque certs/cert.pem + key.pem para HTTPS)'}`);
-  console.log(`======================================================\n`);
-});
+}
