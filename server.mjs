@@ -1,4 +1,5 @@
 import http from 'http';
+import https from 'https';
 import express from 'express';
 import { ExpressPeerServer } from 'peer';
 import fs from 'fs';
@@ -688,13 +689,19 @@ out skel qt;`;
 }
 
 const app = express();
-const server = http.createServer(app);
+const certPath = process.env.SSL_CERT || path.join(__dirname, 'certs', 'cert.pem');
+const keyPath = process.env.SSL_KEY || path.join(__dirname, 'certs', 'key.pem');
+const hasTlsCerts = Boolean(fs.existsSync(certPath) && fs.existsSync(keyPath));
+const serverProtocol = hasTlsCerts ? 'https' : 'http';
+const server = hasTlsCerts
+  ? https.createServer({ cert: fs.readFileSync(certPath), key: fs.readFileSync(keyPath) }, app)
+  : http.createServer(app);
 app.use('/peerjs', ExpressPeerServer(server, { path: '/' }));
 app.use(async (req, res) => {
   let urlObj;
   let pathname;
   try {
-    urlObj = new URL(req.url, `http://localhost:${PORT}`);
+    urlObj = new URL(req.url, `${serverProtocol}://localhost:${PORT}`);
     pathname = decodeURIComponent(urlObj.pathname);
   } catch {
     res.writeHead(400);
@@ -900,6 +907,6 @@ app.use(async (req, res) => {
 server.listen(PORT, HOST, () => {
   console.log(`\n======================================================`);
   console.log(`  KNOX // DayZ Survival Server rodando em:`);
-  console.log(`  http://${HOST}:${PORT}`);
+  console.log(`  ${serverProtocol}://${HOST}:${PORT}${hasTlsCerts ? ' (TLS/HTTPS ativo — WebGPU liberado em IP de rede)' : ' (HTTP — convidados via IP usam fallback WebGL2 automático; coloque certs/cert.pem + key.pem para HTTPS)'}`);
   console.log(`======================================================\n`);
 });

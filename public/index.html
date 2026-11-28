@@ -1983,7 +1983,12 @@ import {
   selectZombieAnimState,
   computeZombieUpdatePolicy,
   packSpatialCellKey,
-  computeBallisticDrop
+  computeBallisticDrop,
+  computeScopePupilMetrics,
+  collectGridCellsAlongRay,
+  classifyCoverMaterial,
+  computePenetrationStep,
+  createHostPvpAuthority
 } from '/js/tactical-logic.js';
 import { assetLibrary, getAssetVersion } from '/js/asset-library.js?v=20261127b';
 
@@ -3930,7 +3935,7 @@ const Mats = {
    ============================================================================ */
 const canvas = document.getElementById('game-canvas');
 
-function showWebGPUFatalBanner(reason) {
+function showRendererFatalBanner(reason) {
   let banner = document.getElementById('webgpu-fatal-banner');
   if (!banner) {
     banner = document.createElement('div');
@@ -3939,41 +3944,94 @@ function showWebGPUFatalBanner(reason) {
     document.body.appendChild(banner);
   }
   banner.innerHTML = `<div style="max-width:620px;border:1px solid #c23d33;background:#121511;padding:24px;box-shadow:0 18px 60px rgba(0,0,0,0.85);">
-    <div style="color:#ff5b4d;font-weight:700;font-size:15px;letter-spacing:1.5px;margin-bottom:10px;">WEBGPU OBRIGATÓRIO // WEBGL DESATIVADO</div>
-    <p style="font-size:12.5px;line-height:1.65;color:#d6d0c2;margin-bottom:12px;">Condado de Knox roda exclusivamente em <b>WebGPU nativo (WGSL)</b> e bloqueia fallback para WebGL.</p>
+    <div style="color:#ff5b4d;font-weight:700;font-size:15px;letter-spacing:1.5px;margin-bottom:10px;">ERRO AO INICIALIZAR RENDERIZADOR 3D</div>
+    <p style="font-size:12.5px;line-height:1.65;color:#d6d0c2;margin-bottom:12px;">Não foi possível inicializar <b>WebGPU</b> nem o modo compatível <b>WebGL2</b> neste navegador.</p>
     <p style="font-size:11.5px;line-height:1.55;color:#c97e38;margin-bottom:12px;">Motivo detectado: <b>${reason}</b></p>
-    <div style="font-size:11px;line-height:1.6;color:#9a9588;">Use Chrome/Edge/Brave 113+ ou Firefox Nightly com aceleração de hardware ativa e WebGPU habilitado (<code>chrome://flags/#enable-unsafe-webgpu</code>).</div>
+    <div style="font-size:11px;line-height:1.6;color:#9a9588;">Verifique se a aceleração de hardware está ativa no Chrome/Edge/Brave/Firefox e recarregue a página.</div>
   </div>`;
 }
 
-if (typeof navigator === 'undefined' || !navigator.gpu) {
-  showWebGPUFatalBanner('navigator.gpu indisponível neste navegador.');
-  throw new Error('[KNOX WebGPU] navigator.gpu indisponível — fallback WebGL bloqueado.');
+let gpuAdapter = null;
+let gpuAdapterLabel = '';
+let isSoftwareGl = false;
+let preferWebGLFallback = false;
+
+if (typeof navigator !== 'undefined' && navigator.gpu) {
+  try {
+    gpuAdapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  } catch (err) {
+    console.warn('[KNOX Renderer] requestAdapter WebGPU falhou, tentando fallback WebGL2:', err);
+  }
 }
 
-const gpuAdapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-if (!gpuAdapter) {
-  showWebGPUFatalBanner('Nenhum adaptador GPU compatível com WebGPU foi encontrado.');
-  throw new Error('[KNOX WebGPU] Falha ao obter GPUAdapter WebGPU — fallback WebGL bloqueado.');
+if (gpuAdapter) {
+  const gpuAdapterInfo = gpuAdapter.info || {};
+  gpuAdapterLabel = [gpuAdapterInfo.vendor, gpuAdapterInfo.architecture, gpuAdapterInfo.device || gpuAdapterInfo.description].filter(Boolean).join(' ') || 'WebGPU Hardware';
+  isSoftwareGl = Boolean(
+    gpuAdapter.isFallbackAdapter ||
+    /SwiftShader|llvmpipe|softpipe|Software|Basic Render|Warp/i.test(gpuAdapterLabel)
+  );
+} else {
+  // Permite abrir via ZeroTier/IP HTTP (onde Chromium oculta navigator.gpu por isSecureContext=false) usando o backend WebGL2 do próprio WebGPURenderer!
+  preferWebGLFallback = true;
+  try {
+    const probeCanvas = document.createElement('canvas');
+    const glProbe = probeCanvas.getContext('webgl2');
+    if (glProbe) {
+      const dbg = glProbe.getExtension('WEBGL_debug_renderer_info');
+      gpuAdapterLabel = dbg ? String(glProbe.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || 'WebGL2') : 'WebGL2';
+      isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render|Warp/i.test(gpuAdapterLabel);
+      glProbe.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  } catch (_) {}
+  console.info(`[KNOX Renderer] WebGPU indisponível (${window.isSecureContext ? 'sem adaptador' : 'contexto HTTP/IP ZeroTier'}) — iniciando fallback WebGL2 NodeMaterial (${gpuAdapterLabel || 'WebGL2'}).`);
 }
 
-const gpuAdapterInfo = gpuAdapter.info || {};
-const gpuAdapterLabel = [gpuAdapterInfo.vendor, gpuAdapterInfo.architecture, gpuAdapterInfo.device || gpuAdapterInfo.description].filter(Boolean).join(' ') || 'WebGPU Hardware';
-const isSoftwareGl = Boolean(
-  gpuAdapter.isFallbackAdapter ||
-  /SwiftShader|llvmpipe|softpipe|Software|Basic Render|Warp/i.test(gpuAdapterLabel)
-);
+let renderer = null;
+async function initKnoxRenderer(forceWebGL) {
+  const r = new THREE.WebGPURenderer({
+    canvas,
+    antialias: !isSoftwareGl && !!knoxSettings.graphics.antialias,
+    powerPreference: 'high-performance',
+    forceWebGL: !!forceWebGL
+  });
+  await r.init();
+  return r;
+}
 
-const renderer = new THREE.WebGPURenderer({
-  canvas,
-  antialias: !isSoftwareGl && !!knoxSettings.graphics.antialias,
-  powerPreference: 'high-performance',
-  forceWebGL: false
-});
-await renderer.init();
-if (!renderer.backend || renderer.backend.isWebGPUBackend !== true) {
-  showWebGPUFatalBanner('O navegador tentou cair em WebGLBackend em vez de WebGPUBackend.');
-  throw new Error('[KNOX WebGPU] WebGPUBackend não ativo — fallback WebGL bloqueado.');
+try {
+  renderer = await initKnoxRenderer(preferWebGLFallback);
+} catch (primaryErr) {
+  if (!preferWebGLFallback) {
+    console.warn('[KNOX Renderer] Falha ao iniciar WebGPU nativo, tentando fallback WebGL2:', primaryErr);
+    try {
+      renderer = await initKnoxRenderer(true);
+    } catch (fallbackErr) {
+      showRendererFatalBanner(String(fallbackErr?.message || fallbackErr || primaryErr));
+      throw fallbackErr;
+    }
+  } else {
+    showRendererFatalBanner(String(primaryErr?.message || primaryErr));
+    throw primaryErr;
+  }
+}
+
+const activeRendererBackend = (renderer.backend && renderer.backend.isWebGPUBackend === true) ? 'webgpu' : 'webgl2';
+window.__knoxRendererBackend = activeRendererBackend;
+window.__knoxRendererInfo = { backend: activeRendererBackend, adapter: gpuAdapterLabel || activeRendererBackend, isSoftwareGl, isSecureContext: !!window.isSecureContext };
+if (activeRendererBackend === 'webgl2' && !isSoftwareGl && renderer.backend?.gl) {
+  try {
+    const dbg = renderer.backend.gl.getExtension('WEBGL_debug_renderer_info');
+    if (dbg) {
+      const glRend = String(renderer.backend.gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+      if (glRend) {
+        gpuAdapterLabel = glRend;
+        isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render|Warp/i.test(glRend);
+        window.__knoxRendererInfo.adapter = glRend;
+        window.__knoxRendererInfo.isSoftwareGl = isSoftwareGl;
+      }
+    }
+  } catch (_) {}
 }
 renderer.setPixelRatio(isSoftwareGl ? 0.75 : Math.min(window.devicePixelRatio, 1.15));
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -5452,33 +5510,51 @@ function classifyWeaponSubmesh(wId, idx, meshName) {
 }
 
 // Os OBJ trazem lunetas com tampas sólidas. Abre a pupila no material da
-// própria peça via TSL/WGSL (WebGPU NodeMaterial), ao longo de X.
+// própria peça via TSL/WGSL (WebGPU NodeMaterial) SOMENTE quando em ADS 1P
+// (uScopeCutoutActive = 1), preservando tubo/suportes/lentes intactos fora de ADS
+// e mantendo depthWrite=false nas lentes transparentes.
+function createScopeApertureMaterial(source, pupilVec3) {
+  const mat = new THREE.MeshStandardNodeMaterial();
+  if (source.name) mat.name = source.name;
+  if (source.color) mat.color.copy(source.color);
+  if (source.map) mat.map = source.map;
+  if (source.normalMap) mat.normalMap = source.normalMap;
+  if (source.roughnessMap) mat.roughnessMap = source.roughnessMap;
+  if (source.metalnessMap) mat.metalnessMap = source.metalnessMap;
+  if (source.emissive) mat.emissive.copy(source.emissive);
+  if (typeof source.emissiveIntensity === 'number') mat.emissiveIntensity = source.emissiveIntensity;
+  mat.roughness = typeof source.roughness === 'number' ? source.roughness : 0.48;
+  mat.metalness = typeof source.metalness === 'number' ? source.metalness : 0.35;
+  if (source.envMap) {
+    mat.envMap = source.envMap;
+    mat.envMapIntensity = source.envMapIntensity ?? 1.0;
+  }
+  mat.transparent = !!source.transparent;
+  mat.opacity = source.opacity ?? 1.0;
+  mat.side = source.side ?? THREE.FrontSide;
+  // Preserva depthWrite da lente transparente (evita Glass opacity=0.06 apagar a cena/tubo atrás!)
+  mat.depthWrite = typeof source.depthWrite === 'boolean' ? source.depthWrite : !mat.transparent;
+  mat.depthTest = typeof source.depthTest === 'boolean' ? source.depthTest : true;
+  if (typeof source.alphaTest === 'number' && source.alphaTest > 0) mat.alphaTest = source.alphaTest;
+  const uScopePupil = uniform(pupilVec3.clone());
+  const uScopeCutoutActive = uniform(0.0);
+  mat.maskNode = uScopeCutoutActive.lessThan(0.5).or(
+    distance(positionLocal.yz, uScopePupil.xy).greaterThanEqual(uScopePupil.z)
+  );
+  mat.userData.isScopeApertureMat = true;
+  mat.userData.scopePupilVec3 = pupilVec3.clone();
+  mat.userData.scopeCutoutUniform = uScopeCutoutActive;
+  return mat;
+}
+
 function openModelScope(obj, center, radius) {
   if (!center || !(radius > 0)) return;
+  const pupilVec3 = new THREE.Vector3(center.y, center.z, radius);
   const materials = new Map();
   function withAperture(source) {
     if (!source) return source;
     if (materials.has(source)) return materials.get(source);
-    const mat = new THREE.MeshStandardNodeMaterial();
-    if (source.name) mat.name = source.name;
-    if (source.color) mat.color.copy(source.color);
-    if (source.map) mat.map = source.map;
-    if (source.normalMap) mat.normalMap = source.normalMap;
-    if (source.roughnessMap) mat.roughnessMap = source.roughnessMap;
-    if (source.metalnessMap) mat.metalnessMap = source.metalnessMap;
-    if (source.emissive) mat.emissive.copy(source.emissive);
-    if (typeof source.emissiveIntensity === 'number') mat.emissiveIntensity = source.emissiveIntensity;
-    mat.roughness = typeof source.roughness === 'number' ? source.roughness : 0.48;
-    mat.metalness = typeof source.metalness === 'number' ? source.metalness : 0.35;
-    if (source.envMap) {
-      mat.envMap = source.envMap;
-      mat.envMapIntensity = source.envMapIntensity ?? 1.0;
-    }
-    mat.transparent = !!source.transparent;
-    mat.opacity = source.opacity ?? 1.0;
-    mat.side = source.side ?? THREE.FrontSide;
-    const uScopePupil = uniform(new THREE.Vector3(center.y, center.z, radius));
-    mat.maskNode = distance(positionLocal.yz, uScopePupil.xy).greaterThanEqual(uScopePupil.z);
+    const mat = createScopeApertureMaterial(source, pupilVec3);
     materials.set(source, mat);
     return mat;
   }
@@ -5531,23 +5607,23 @@ function loadWeaponTemplate(wId) {
                 nativeSight.y = bounds.max.y;
               } else {
                 child.userData.builtInOptic = true;
-                const glass = new THREE.Box3();
-                const vertex = new THREE.Vector3();
+                const glassPts = [];
                 const mats = Array.isArray(child.material) ? child.material : [child.material];
                 if (child.geometry.groups && child.geometry.groups.length > 0) {
                   for (const group of child.geometry.groups) {
                     const gm = mats[group.materialIndex];
                     if (!gm || !/glass/i.test(gm.name || '')) continue;
                     for (let i = group.start; i < group.start + group.count; i++) {
-                      glass.expandByPoint(vertex.fromBufferAttribute(posAttr, i));
+                      glassPts.push([posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)]);
                     }
                   }
                 }
-                if (!glass.isEmpty()) {
-                  glass.getCenter(nativeSight);
-                  pupilRadius = Math.min(glass.max.y - glass.min.y, glass.max.z - glass.min.z) * 0.46;
+                const pupilMetrics = computeScopePupilMetrics(glassPts, { pupilRatio: 0.88 });
+                if (pupilMetrics) {
+                  nativeSight.set(pupilMetrics.centerX, pupilMetrics.centerY, pupilMetrics.centerZ);
+                  pupilRadius = pupilMetrics.pupilRadius;
                 } else {
-                  pupilRadius = Math.min(bounds.max.y - bounds.min.y, bounds.max.z - bounds.min.z) * 0.36;
+                  pupilRadius = Math.min(bounds.max.y - bounds.min.y, bounds.max.z - bounds.min.z) * 0.30;
                 }
               }
             }
@@ -5660,6 +5736,7 @@ function loadWeaponTemplate(wId) {
       let sightCenter = null;
       let hammerTop = null;
       let pupilRadius = Infinity;
+      const v1ScopeGlassPts = [];
       const toHollow = [];
       const origMeshes = [];
 
@@ -5699,6 +5776,12 @@ function loadWeaponTemplate(wId) {
         child.userData.isCylinderRound = wId === 'revolver_magnum' && curIdx >= 2 && curIdx <= 7;
         const frontBlade = /^(front_blade_sight|front_sight_hood)$/.test(child.name);
         if (def.nativeScope && (ch === '__scopeGlass' || child.name === 'scope_lens')) {
+          const posAttr = child.geometry.attributes.position;
+          if (posAttr) {
+            for (let vi = 0; vi < posAttr.count; vi++) {
+              v1ScopeGlassPts.push([posAttr.getX(vi), posAttr.getY(vi), posAttr.getZ(vi)]);
+            }
+          }
           pupilRadius = Math.min(pupilRadius, (b.max.y - b.min.y) * 0.44, (b.max.z - b.min.z) * 0.44);
         }
         if (info.isReticleDot || frontBlade || /^(brass_bead|front_bead|scope_lens)$/.test(child.name) ||
@@ -5722,7 +5805,14 @@ function loadWeaponTemplate(wId) {
         }
       }
 
-      if (Number.isFinite(pupilRadius)) openModelScope(obj, sightCenter, pupilRadius);
+      if (v1ScopeGlassPts.length > 0) {
+        const pupilMetrics = computeScopePupilMetrics(v1ScopeGlassPts, { pupilRatio: 0.88 });
+        if (pupilMetrics) {
+          sightCenter = new THREE.Vector3(pupilMetrics.centerX, pupilMetrics.centerY, pupilMetrics.centerZ);
+          pupilRadius = pupilMetrics.pupilRadius;
+        }
+      }
+      if (Number.isFinite(pupilRadius) && pupilRadius > 0) openModelScope(obj, sightCenter, pupilRadius);
       for (const h of toHollow) {
         convertSolidBoxToOpenFrame(h.mesh, h.mode);
       }
@@ -5845,8 +5935,10 @@ function hydrateWeaponAssembly(assembly, wId, entry) {
     assembly.modelPivot.remove(assembly.modelPivot.children[0]);
   }
   assembly.builtInOpticMeshes = [];
+  assembly.scopeMaskUniforms = [];
 
   const clone = template.clone(true);
+  const fpScopeMatClones = assembly.isFirstPerson ? new Map() : null;
   clone.traverse((child) => {
     if (!child.isMesh) return;
     child.castShadow = !assembly.isFirstPerson && !assembly.isLoot;
@@ -5855,6 +5947,18 @@ function hydrateWeaponAssembly(assembly, wId, entry) {
 
     if (child.userData.builtInOptic) {
       assembly.builtInOpticMeshes.push(child);
+      // Instâncias 1P ganham uniform uScopeCutoutActive próprio; 3P/remotos/loot permanecem permanentemente com 0.0 (tubo 100% sólido!)
+      if (fpScopeMatClones) {
+        const cloneOne = (m) => {
+          if (!m || !m.userData?.isScopeApertureMat) return m;
+          if (fpScopeMatClones.has(m)) return fpScopeMatClones.get(m);
+          const clonedMat = createScopeApertureMaterial(m, m.userData.scopePupilVec3);
+          fpScopeMatClones.set(m, clonedMat);
+          assembly.scopeMaskUniforms.push(clonedMat.userData.scopeCutoutUniform);
+          return clonedMat;
+        };
+        child.material = Array.isArray(child.material) ? child.material.map(cloneOne) : cloneOne(child.material);
+      }
     }
 
     // Vincula sub-malhas mecânicas reais do OBJ para animação 3D (ferrolho, slide, carregador, cão)
@@ -14686,7 +14790,9 @@ const gunState = {
   flashT: 0,
   swayX: 0,
   swayY: 0,
-  muzzleBlocked: false
+  muzzleBlocked: false,
+  useFirstPersonView: false,
+  shotSeq: 0
 };
 
 function getActiveWeaponObj() {
@@ -16306,6 +16412,7 @@ let _camDomInit = false;
 let _scopeElRef = null, _scopeZoomLblRef = null, _scopeZeroLblRef = null, _muzzleWarnElRef = null;
 let _lastScopeShow = false, _lastScopeZoomTxt = '', _lastScopeZeroTxt = '', _lastMuzzleBlocked = false;
 let _scopeFarBoostActive = false;
+let _activeScopeCutoutAssembly = null;
 
 function updateCameraAndWeaponViewmodel(dt) {
   if (!_camDomInit) {
@@ -16330,6 +16437,11 @@ function updateCameraAndWeaponViewmodel(dt) {
     omni.leftArm.shoulder.visible = true;
     omni.rightArm.shoulder.visible = true;
     fpWeaponRig.visible = false;
+    gunState.useFirstPersonView = false;
+    if (_activeScopeCutoutAssembly && Array.isArray(_activeScopeCutoutAssembly.scopeMaskUniforms)) {
+      for (let i = 0; i < _activeScopeCutoutAssembly.scopeMaskUniforms.length; i++) _activeScopeCutoutAssembly.scopeMaskUniforms[i].value = 0.0;
+      _activeScopeCutoutAssembly = null;
+    }
 
     const deathT = player.deathT || 0;
     const camDist = THREE.MathUtils.lerp(2.2, 3.8, deathT);
@@ -16370,6 +16482,11 @@ function updateCameraAndWeaponViewmodel(dt) {
         camera.updateProjectionMatrix();
       }
       fpWeaponRig.visible = false;
+      gunState.useFirstPersonView = false;
+      if (_activeScopeCutoutAssembly && Array.isArray(_activeScopeCutoutAssembly.scopeMaskUniforms)) {
+        for (let i = 0; i < _activeScopeCutoutAssembly.scopeMaskUniforms.length; i++) _activeScopeCutoutAssembly.scopeMaskUniforms[i].value = 0.0;
+        _activeScopeCutoutAssembly = null;
+      }
       gunState.adsAlpha = THREE.MathUtils.lerp(gunState.adsAlpha, 0, 1 - Math.exp(-14 * dt));
 
       const spdRatio = Math.min(1, Math.hypot(v.vx || 0, v.vz || 0) / 28);
@@ -16422,14 +16539,30 @@ function updateCameraAndWeaponViewmodel(dt) {
   // Modo Mira 1ª Pessoa Real (quando V=1ª Pessoa OU quando aperta Z / Luneta 4x/8x/12x!)
   const wantsAds = (mouseDownRight || player.adsFirstPersonToggle) && !gunState.reloading && !player.sprinting && !player.dead && !wDef.melee && wDef.animType !== 'throwable';
   const useFirstPersonView = player.firstPerson || player.adsFirstPersonToggle || (wantsAds && opticCfg && opticCfg.overlay);
+  gunState.useFirstPersonView = !!useFirstPersonView;
 
   const inFpAds = useFirstPersonView && wantsAds;
   gunState.adsAlpha = THREE.MathUtils.lerp(gunState.adsAlpha, wantsAds ? 1 : 0, Math.min(1, dt * 16));
 
   // Overlay de Luneta 4x / 8x / 12x + Zeroing + Draw Distance Dinâmico (ativa cedo para evitar tela preta no tubo da luneta)
   const showScopeOverlay = !!(wantsAds && opticCfg && opticCfg.overlay && gunState.adsAlpha > 0.52);
+  const activeFpAssembly = fpWeaponMeshes[wInst.id];
   const useModelScope = showScopeOverlay && !wDef.scopeOverlayOnly && wDef.nativeScope && (!opticId || opticId === wDef.nativeScope)
-    && fpWeaponMeshes[wInst.id]?.builtInOpticMeshes?.length > 0;
+    && activeFpAssembly?.builtInOpticMeshes?.length > 0;
+  // Ativa o recorte da pupila no shader da luneta SOMENTE durante 1P ADS com luneta 3D nativa (zero recorte fora de ADS!)
+  if (_activeScopeCutoutAssembly && _activeScopeCutoutAssembly !== activeFpAssembly) {
+    if (Array.isArray(_activeScopeCutoutAssembly.scopeMaskUniforms)) {
+      for (let i = 0; i < _activeScopeCutoutAssembly.scopeMaskUniforms.length; i++) _activeScopeCutoutAssembly.scopeMaskUniforms[i].value = 0.0;
+    }
+    _activeScopeCutoutAssembly = null;
+  }
+  if (activeFpAssembly && Array.isArray(activeFpAssembly.scopeMaskUniforms) && activeFpAssembly.scopeMaskUniforms.length > 0) {
+    const cutoutVal = (useModelScope && useFirstPersonView) ? 1.0 : 0.0;
+    for (let i = 0; i < activeFpAssembly.scopeMaskUniforms.length; i++) {
+      activeFpAssembly.scopeMaskUniforms[i].value = cutoutVal;
+    }
+    _activeScopeCutoutAssembly = cutoutVal > 0.5 ? activeFpAssembly : null;
+  }
   _scopeElRef?.classList.toggle('model-scope', !!useModelScope);
   if (showScopeOverlay !== _lastScopeShow) {
     _lastScopeShow = showScopeOverlay;
@@ -16971,10 +17104,11 @@ function isIndoorsAt(x, z) {
 
 function getMuzzleWorldPos(outVec) {
   const wInst = getActiveWeaponObj();
-  if (fpWeaponRig.visible) {
+  if (gunState.useFirstPersonView) {
     const fpM = fpWeaponMeshes[wInst.id];
     outVec.set(0, fpM.muzzleY ?? 0.038, fpM.muzzleZ);
     camera.updateMatrixWorld(true);
+    fpWeaponRig.updateMatrixWorld(true);
     fpM.root.localToWorld(outVec);
     return outVec;
   }
@@ -16987,12 +17121,13 @@ function getMuzzleWorldPos(outVec) {
 
 function getEjectionWorldPos(outVec) {
   const wInst = getActiveWeaponObj();
-  if (fpWeaponRig.visible) {
+  if (gunState.useFirstPersonView) {
     const fpM = fpWeaponMeshes[wInst.id];
     const ej = fpM.ejectionPos;
     if (ej) outVec.copy(ej);
     else outVec.set(0.032, fpM.muzzleY ?? 0.038, (fpM.opticZ ?? -0.05) + 0.02);
     camera.updateMatrixWorld(true);
+    fpWeaponRig.updateMatrixWorld(true);
     fpM.root.localToWorld(outVec);
     return outVec;
   }
@@ -17111,12 +17246,17 @@ function triggerExplosiveBlast(pos, radius = 8.5, maxDmg = 240, broadcast = true
       }
     }
     // Dano em jogadores remotos (PvP)
+    const blastShotGroupId = `${player.id}:boom:${++gunState.shotSeq}`;
     for (const rp of remotePlayers.values()) {
       if (rp.dead) continue;
       const d = rp.pos.distanceTo(pos);
       if (d <= radius) {
         const falloff = Math.max(0.22, 1 - (d / radius) * 0.78);
-        applyPvPDamageToRemote(rp, Math.round(maxDmg * 0.55 * falloff), false, rp.pos);
+        applyPvPDamageToRemote(rp, Math.round(maxDmg * 0.55 * falloff), false, rp.pos, null, null, {
+          shotId: `${blastShotGroupId}:${rp.id}`,
+          shotGroupId: blastShotGroupId,
+          isExplosion: true
+        });
       }
     }
     // Auto-dano se o jogador estiver muito perto da própria explosão
@@ -17257,6 +17397,131 @@ function startReload() {
   sfx.playReloadStage('mag_out');
 }
 
+const hostPvpAuthority = createHostPvpAuthority(WEAPON_DEFS);
+const _localReceivedShotIds = new Map();
+const _shotRaycaster = new THREE.Raycaster();
+const _backThicknessRaycaster = new THREE.Raycaster();
+const _shotOriginVec = new THREE.Vector3();
+const _shotAnchorVec = new THREE.Vector3();
+const _shotSegDir = new THREE.Vector3();
+const _shotDirVec = new THREE.Vector3();
+const _shotAimPoint = new THREE.Vector3();
+const _thicknessProbeOrigin = new THREE.Vector3();
+const _thicknessRevDir = new THREE.Vector3();
+const _thicknessBox = new THREE.Box3();
+const _thicknessSize = new THREE.Vector3();
+const _exitNormalVec = new THREE.Vector3();
+
+function isStructuralCoverMeshActive(m) {
+  if (!m || !m.parent) return false;
+  if (m.userData && m.userData.destructibleGlass && m.userData.destructibleGlass.broken) return false;
+  if (m.userData && m.userData.destructibleGlass) return !!m.visible;
+  if (player.drivingCar && m.userData && (m.userData.vehicle === player.drivingCar || m.userData.vehicleRef === player.drivingCar)) return false;
+  // Paredes/estruturas de casas cujo parent entrou em lodProxy continuam bloqueando disparos a longa distância!
+  return true;
+}
+
+// Consulta balística desacoplada da distância de renderização visual/LOD (percorre shootGrid até o alcance real da arma, ex.: 640m)
+function collectShotTargetsAlongRay(origin, dir, maxDist, includeEntities = true) {
+  const list = [];
+  if (raycastIndex.ready) {
+    const stamp = ++raycastIndex.stamp;
+    const cellKeys = collectGridCellsAlongRay(origin.x, origin.z, dir.x, dir.z, maxDist, raycastIndex.shootCell, 0);
+    for (let ci = 0; ci < cellKeys.length; ci++) {
+      const arr = raycastIndex.shootGrid.get(cellKeys[ci]);
+      if (!arr) continue;
+      for (let i = 0; i < arr.length; i++) {
+        const m = arr[i];
+        if (m.__rcStamp === stamp) continue;
+        m.__rcStamp = stamp;
+        if (!isStructuralCoverMeshActive(m)) continue;
+        list.push(m);
+      }
+    }
+    const endX = origin.x + dir.x * maxDist;
+    const endZ = origin.z + dir.z * maxDist;
+    const minX = Math.min(origin.x, endX) - 4;
+    const maxX = Math.max(origin.x, endX) + 4;
+    const minZ = Math.min(origin.z, endZ) - 4;
+    const maxZ = Math.max(origin.z, endZ) + 4;
+    for (let i = 0; i < raycastIndex.largeShoot.length; i++) {
+      const ls = raycastIndex.largeShoot[i];
+      if (ls.maxX < minX || ls.minX > maxX || ls.maxZ < minZ || ls.minZ > maxZ) continue;
+      if (ls.mesh && ls.mesh.parent) list.push(ls.mesh);
+    }
+    for (let i = 0; i < interactiveDoors.length; i++) {
+      const d = interactiveDoors[i];
+      if (!d.mesh || !d.mesh.parent) continue;
+      const dx = d.worldCenter.x - origin.x;
+      const dz = d.worldCenter.z - origin.z;
+      if (dx * dx + dz * dz <= (maxDist + 8) * (maxDist + 8)) {
+        if (d.mesh.__rcStamp !== stamp) {
+          d.mesh.__rcStamp = stamp;
+          list.push(d.mesh);
+        }
+      }
+    }
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
+      if (!v.root || !v.root.visible) continue;
+      if (player.drivingCar && v === player.drivingCar) continue;
+      const dx = v.pos.x - origin.x;
+      const dz = v.pos.z - origin.z;
+      if (dx * dx + dz * dz > (maxDist + 10) * (maxDist + 10)) continue;
+      if (v.bodyGroup) {
+        for (let c = 0; c < v.bodyGroup.children.length; c++) {
+          const ch = v.bodyGroup.children[c];
+          if (ch.isMesh && ch.userData && (ch.userData.vehicle || ch.userData.vehicleRef)) list.push(ch);
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < shootableMeshes.length; i++) {
+      const m = shootableMeshes[i];
+      if (isStructuralCoverMeshActive(m)) list.push(m);
+    }
+  }
+
+  if (includeEntities) {
+    for (let i = 0; i < zombies.length; i++) {
+      const z = zombies[i];
+      if (!z.dead && z.root && z.root.visible) {
+        for (let j = 0; j < z.hitboxes.length; j++) list.push(z.hitboxes[j]);
+      }
+    }
+    for (const rp of remotePlayers.values()) {
+      if (!rp.dead && (!rp.inCarId || rp.carLean > 0.15)) {
+        for (let j = 0; j < rp.hitboxes.length; j++) list.push(rp.hitboxes[j]);
+      }
+    }
+  }
+  return list;
+}
+
+function measureObstacleThickness(hit, rayDir) {
+  const obj = hit.object;
+  const maxProbe = 2.6;
+  _thicknessProbeOrigin.copy(hit.point).addScaledVector(rayDir, maxProbe);
+  _thicknessRevDir.copy(rayDir).negate();
+  _backThicknessRaycaster.set(_thicknessProbeOrigin, _thicknessRevDir);
+  _backThicknessRaycaster.near = 0;
+  _backThicknessRaycaster.far = maxProbe;
+  const backHits = _backThicknessRaycaster.intersectObject(obj, false);
+  for (let i = 0; i < backHits.length; i++) {
+    const bh = backHits[i];
+    const thick = maxProbe - bh.distance;
+    if (thick >= 0.015 && thick < maxProbe - 0.01) {
+      return { thicknessM: thick, exitPoint: bh.point.clone() };
+    }
+  }
+  // Fallback geométrico quando o objeto é plano fino ou caixa espessa > maxProbe
+  _thicknessBox.setFromObject(obj);
+  _thicknessBox.getSize(_thicknessSize);
+  const proj = Math.abs(rayDir.x) * _thicknessSize.x + Math.abs(rayDir.y) * _thicknessSize.y + Math.abs(rayDir.z) * _thicknessSize.z;
+  const est = Math.max(0.06, Math.min(2.5, proj * 0.45));
+  return { thicknessM: est, exitPoint: hit.point.clone().addScaledVector(rayDir, Math.min(est, 0.45)) };
+}
+
 function collectCombatTargets() {
   if (raycastIndex.ready && raycastIndex.visibleShoot.length === 0) {
     rebuildVisibleShootableCache(player.pos.x, player.pos.z, Math.min(currentDrawDistance, 145));
@@ -17321,9 +17586,10 @@ function performAttack() {
     sfx.playKnifeSwing(null, wInst.id);
     netBroadcast({ t: 'fx_melee', id: player.id });
 
+    const meleeShotGroup = `${player.id}:m:${++gunState.shotSeq}`;
     aimRaycaster.setFromCamera({ x: 0, y: 0 }, camera);
-    aimRaycaster.far = (fpWeaponRig.visible ? 0 : player.camDistSmooth) + wDef.range + 0.5;
-    const maxDist = (fpWeaponRig.visible ? 0 : player.camDistSmooth) + wDef.range;
+    aimRaycaster.far = (gunState.useFirstPersonView ? 0 : player.camDistSmooth) + wDef.range + 0.5;
+    const maxDist = (gunState.useFirstPersonView ? 0 : player.camDistSmooth) + wDef.range;
     const hits = aimRaycaster.intersectObjects(collectCombatTargets(), false);
 
     for (const hit of hits) {
@@ -17342,10 +17608,15 @@ function performAttack() {
         const rp = hit.object.userData.remotePlayer;
         const zone = hit.object.userData.hitZone || 'torso';
         const mult = zone === 'head' ? 2.2 : 1.0;
-        applyPvPDamageToRemote(rp, Math.round(wDef.dmg * mult), zone, hit.point, aimRaycaster.ray.direction, wDef);
+        applyPvPDamageToRemote(rp, Math.round(wDef.dmg * mult), zone, hit.point, aimRaycaster.ray.direction, wDef, {
+          shotId: `${meleeShotGroup}#0`,
+          shotGroupId: meleeShotGroup,
+          weaponId: wInst.id,
+          penMult: 1.0
+        });
         break;
       }
-      if (hit.distance > (fpWeaponRig.visible ? 0.1 : player.camDistSmooth * 0.85)) {
+      if (hit.distance > (gunState.useFirstPersonView ? 0.1 : player.camDistSmooth * 0.85)) {
         sfx.playClick(1900, 0.14);
         break;
       }
@@ -17462,9 +17733,9 @@ function performAttack() {
     let launchDir = aimRaycaster.ray.direction.clone().normalize();
     if (wDef.projectileType === 'rocket') {
       // Mira exata no centro da retícula: converge o foguete saindo do cano direto para o ponto mirado!
-      const rocketTargets = collectCombatTargets();
+      const rocketTargets = collectShotTargetsAlongRay(camera.position, aimRaycaster.ray.direction, 220, true);
       const rHits = aimRaycaster.intersectObjects(rocketTargets, false);
-      const minD = fpWeaponRig.visible ? 0.45 : (player.camDistSmooth * 0.78);
+      const minD = gunState.useFirstPersonView ? 0.45 : (player.camDistSmooth * 0.78);
       let targetPt = camera.position.clone().addScaledVector(aimRaycaster.ray.direction, 120);
       for (let hi = 0; hi < rHits.length; hi++) {
         if (rHits[hi].distance >= minD) { targetPt.copy(rHits[hi].point); break; }
@@ -17488,40 +17759,110 @@ function performAttack() {
     return;
   }
 
-  const targets = collectCombatTargets();
   const baseSp = THREE.MathUtils.lerp(wDef.spread, wDef.adsSpread, gunState.adsAlpha) * spreadMult;
   const totalSpread = baseSp + Math.min(0.022, Math.hypot(player.vel.x, player.vel.z) * 0.0028) * (1 - gunState.adsAlpha * 0.5);
   const tracerCol = wDef.isPlasma ? 0x38ecff : (wDef.isCrossbow ? 0xd9cfa8 : 0xffe29a);
   const tracerLife = wDef.isPlasma ? 0.11 : (wDef.isCrossbow ? 0.095 : 0.055);
   const tracerOp = wDef.isPlasma ? 0.95 : (wDef.isCrossbow ? 0.75 : 0.50);
+  const maxWeaponRange = Math.max(40, wDef.range || 160);
+  const shotGroupId = `${player.id}:${++gunState.shotSeq}`;
+
+  // Calcula origem segura do cano: impede enfiar o cano através de paredes (anchor -> muzzle)
+  // e garante que quinas/parapeitos bloqueiem o disparo tanto em 1P quanto em 3P!
+  if (gunState.useFirstPersonView) {
+    _shotAnchorVec.copy(camera.position);
+  } else {
+    const anchorH = player.drivingCar
+      ? 1.24
+      : THREE.MathUtils.lerp(THREE.MathUtils.lerp(1.42, 0.94, player.crouchAlpha), 0.36, player.proneAlpha || 0);
+    _shotAnchorVec.set(player.pos.x, player.pos.y + anchorH, player.pos.z);
+  }
+  _shotOriginVec.copy(muzzlePos);
+  _shotSegDir.subVectors(muzzlePos, _shotAnchorVec);
+  const barrelSegLen = _shotSegDir.length();
+  if (barrelSegLen > 0.05) {
+    _shotSegDir.multiplyScalar(1 / barrelSegLen);
+    const segTargets = collectShotTargetsAlongRay(_shotAnchorVec, _shotSegDir, barrelSegLen + 0.12, true);
+    _shotRaycaster.set(_shotAnchorVec, _shotSegDir);
+    _shotRaycaster.near = 0;
+    _shotRaycaster.far = barrelSegLen;
+    const segHits = _shotRaycaster.intersectObjects(segTargets, false);
+    for (let si = 0; si < segHits.length; si++) {
+      const sh = segHits[si];
+      if (sh.object.userData && sh.object.userData.destructibleGlass && sh.object.userData.destructibleGlass.broken) continue;
+      // Se há parede OU inimigo colado à queima-roupa entre o ombro/olho e a ponta do cano, recua a origem do tiro
+      _shotOriginVec.copy(_shotAnchorVec).addScaledVector(_shotSegDir, Math.max(0, sh.distance - 0.04));
+      break;
+    }
+  }
+
+  // Coleta alvos uma única vez ao longo do eixo central da mira (+ margem para pellets de escopeta)
+  aimRaycaster.setFromCamera({ x: 0, y: 0 }, camera);
+  const centerAimTargets = collectShotTargetsAlongRay(camera.position, aimRaycaster.ray.direction, maxWeaponRange + 25, true);
+
+  // Poder inicial de penetração balística calibrado por calibre
+  const basePenPower = wDef.id === 'heavy_sniper' ? 3.8 :
+    (wDef.ammoType === '308' ? 2.4 :
+    (wDef.ammoType === '762' ? 2.0 :
+    (wDef.ammoType === '556' || wDef.id === 'revolver_magnum' ? 1.35 : 0.45)));
 
   let firstTracerEnd = null;
   for (let p = 0; p < wDef.pellets; p++) {
     const ndc = new THREE.Vector2((Math.random() - 0.5) * totalSpread * 2, (Math.random() - 0.5) * totalSpread * 2);
     aimRaycaster.setFromCamera(ndc, camera);
-    aimRaycaster.far = Math.max(200, (wDef.range || 160) + 20);
+    aimRaycaster.near = 0;
+    aimRaycaster.far = maxWeaponRange + 20;
+
     // Queda balística compensada por zeroing ([ / ]) para armas de precisão/longo alcance e Besta Tática
     if (wDef.muzzleVelocity && (wDef.range >= 220 || wDef.isCrossbow)) {
       const minEst = wDef.isCrossbow ? 12 : 40;
-      const estDist = Math.min(wDef.range, Math.max(minEst, camera.position.distanceTo(aimWorldPoint)));
+      const estDist = Math.min(maxWeaponRange, Math.max(minEst, camera.position.distanceTo(aimWorldPoint)));
       const dropY = computeBallisticDrop(estDist, player.zeroingM || (wDef.isCrossbow ? 50 : 100), wDef.muzzleVelocity);
       if (Math.abs(dropY) > 0.005) {
         aimRaycaster.ray.direction.y += dropY / Math.max(12, estDist);
         aimRaycaster.ray.direction.normalize();
       }
     }
-    const hits = aimRaycaster.intersectObjects(targets, false);
-    let endPt = camera.position.clone().addScaledVector(aimRaycaster.ray.direction, wDef.range);
 
-    // Penetração balística (varar madeira, cercas, portas e paredes finas conforme o calibre da arma)
+    // Passo 1: Raio da câmera define o ponto mirado (aimPoint), ignorando geometria atrás do personagem em 3P
+    const camHits = aimRaycaster.intersectObjects(centerAimTargets, false);
+    _shotAimPoint.copy(camera.position).addScaledVector(aimRaycaster.ray.direction, maxWeaponRange);
+    const minCamDist = gunState.useFirstPersonView ? 0.35 : Math.max(0.8, player.camDistSmooth * 0.78);
+    for (let hi = 0; hi < camHits.length; hi++) {
+      const ch = camHits[hi];
+      if (ch.distance > maxWeaponRange + 15) break;
+      if (!gunState.useFirstPersonView && ch.distance < minCamDist && !ch.object.userData.zombie && !ch.object.userData.remotePlayer) continue;
+      if (ch.object.userData.destructibleGlass && ch.object.userData.destructibleGlass.broken) continue;
+      _shotAimPoint.copy(ch.point);
+      break;
+    }
+
+    // Passo 2: Trajetória balística real sai do CANO (_shotOriginVec) em direção ao aimPoint!
+    _shotDirVec.subVectors(_shotAimPoint, _shotOriginVec);
+    if (_shotDirVec.lengthSq() < 0.0004) {
+      _shotDirVec.copy(aimRaycaster.ray.direction).normalize();
+    } else {
+      _shotDirVec.normalize();
+    }
+    _shotRaycaster.set(_shotOriginVec, _shotDirVec);
+    _shotRaycaster.near = 0;
+    _shotRaycaster.far = maxWeaponRange;
+    const shotTargets = (p === 0)
+      ? centerAimTargets
+      : collectShotTargetsAlongRay(_shotOriginVec, _shotDirVec, maxWeaponRange, true);
+    const hits = _shotRaycaster.intersectObjects(shotTargets, false);
+
+    const endPt = _shotOriginVec.clone().addScaledVector(_shotDirVec, maxWeaponRange);
     let currentDmg = wDef.dmg;
-    let penLeft = wDef.id === 'heavy_sniper' ? 3 :
-      (wDef.ammoType === '308' || wDef.ammoType === '762') ? 2 :
-      (wDef.ammoType === '556' || wDef.id === 'revolver_magnum') ? 1 : 0;
+    let penPower = basePenPower;
+    const hitZombies = new Set();
+    const hitPlayers = new Set();
+    const hitVehicles = new Set();
+    const hitWorldMeshes = new Set();
+    const pelletShotId = `${shotGroupId}#${p}`;
 
     for (const hit of hits) {
-      if (hit.distance > wDef.range) break;
-      if (!fpWeaponRig.visible && hit.distance < player.camDistSmooth * 0.75 && !hit.object.userData.zombie && !hit.object.userData.remotePlayer) continue;
+      if (hit.distance > maxWeaponRange) break;
 
       if (hit.object.userData.destructibleGlass) {
         const gd = hit.object.userData.destructibleGlass;
@@ -17529,46 +17870,87 @@ function performAttack() {
         continue;
       }
 
-      endPt.copy(hit.point);
-
       if (hit.object.userData.zombie) {
         const z = hit.object.userData.zombie;
+        if (hitZombies.has(z.id)) continue; // Impede duplo hit em múltiplas hitboxes do mesmo zumbi
+        hitZombies.add(z.id);
+        endPt.copy(hit.point);
         const zone = hit.object.userData.hitZone;
         const mult = zone === 'head' ? 3.5 : (zone === 'limb' ? 0.65 : 1.0);
-        damageZombie(z, currentDmg * mult, zone, aimRaycaster.ray.direction, hit.point, wDef);
-        if (wDef.id === 'heavy_sniper' && penLeft > 0) { penLeft--; currentDmg *= 0.75; continue; }
+        damageZombie(z, currentDmg * mult, zone, _shotDirVec, hit.point, wDef);
+        if (wDef.id === 'heavy_sniper' && penPower >= 0.8) {
+          penPower -= 0.8;
+          currentDmg *= 0.78;
+          continue;
+        }
         break;
       } else if (hit.object.userData.remotePlayer) {
         const rp = hit.object.userData.remotePlayer;
+        if (hitPlayers.has(rp.id)) continue; // Impede duplo dano em múltiplas hitboxes do mesmo jogador
+        hitPlayers.add(rp.id);
+        endPt.copy(hit.point);
         const zone = hit.object.userData.hitZone || 'torso';
         const mult = zone === 'head' ? 3.0 : (zone === 'limb' ? 0.75 : 1.0);
-        applyPvPDamageToRemote(rp, Math.round(currentDmg * mult), zone, hit.point, aimRaycaster.ray.direction, wDef);
-        if (wDef.id === 'heavy_sniper' && penLeft > 0) { penLeft--; currentDmg *= 0.75; continue; }
+        const penMult = Math.max(0.15, Math.min(1.0, currentDmg / Math.max(1, wDef.dmg)));
+        applyPvPDamageToRemote(rp, Math.round(currentDmg * mult), zone, hit.point, _shotDirVec, wDef, {
+          shotId: pelletShotId,
+          shotGroupId,
+          weaponId: wInst.id,
+          penMult
+        });
+        if (wDef.id === 'heavy_sniper' && penPower >= 0.8) {
+          penPower -= 0.8;
+          currentDmg *= 0.78;
+          continue;
+        }
         break;
       } else if (hit.object.userData.vehicle) {
         const veh = hit.object.userData.vehicle;
+        if (hitVehicles.has(veh.id)) continue; // Impede duplo hit na mesma lataria/peça do veículo
+        hitVehicles.add(veh.id);
+        endPt.copy(hit.point);
         damageVehicle(veh, currentDmg * 0.55, player.id, true);
         const norm = hit.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize() : new THREE.Vector3(0, 1, 0);
         spawnImpactFX(hit.point, norm, 'metal', false);
         showHitmarker('#c97e38');
-        if (wDef.id === 'heavy_sniper' && penLeft > 0) { penLeft--; currentDmg *= 0.65; continue; }
+        if (wDef.id === 'heavy_sniper' && penPower >= 1.2) {
+          penPower -= 1.2;
+          currentDmg *= 0.65;
+          continue;
+        }
         break;
       } else {
+        if (hitWorldMeshes.has(hit.object.uuid)) continue;
+        hitWorldMeshes.add(hit.object.uuid);
+        endPt.copy(hit.point);
         const surf = hit.object.userData.surface || 'concrete';
         const norm = hit.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize() : new THREE.Vector3(0, 1, 0);
         spawnImpactFX(hit.point, norm, surf, false);
-        const isGround = surf === 'grass' || surf === 'dirt' || surf === 'asphalt' || surf === 'terrain' || norm.y > 0.75;
-        const penCost = (surf === 'wood' || surf === 'foliage') ? 1 : (surf === 'metal' ? 2 : 2);
-        if (!isGround && penLeft >= penCost) {
-          penLeft -= penCost;
-          currentDmg *= (surf === 'wood' ? 0.72 : (wDef.id === 'heavy_sniper' ? 0.70 : 0.55));
+        const { thicknessM, exitPoint } = measureObstacleThickness(hit, _shotDirVec);
+        const step = computePenetrationStep({
+          surface: surf,
+          thicknessM,
+          penPower,
+          currentDmg,
+          isHeavySniper: wDef.id === 'heavy_sniper',
+          isDoor: !!hit.object.userData.isDoor || !!hit.object.userData.doorRef,
+          normalY: norm.y
+        });
+        if (step.penetrated) {
+          penPower = step.remainingPen;
+          currentDmg = step.nextDmg;
+          // Efeito de saída no verso da cobertura varada
+          if (exitPoint && step.materialClass !== 'foliage') {
+            _exitNormalVec.copy(_shotDirVec);
+            spawnImpactFX(exitPoint, _exitNormalVec, surf, false);
+          }
           continue;
         }
         break;
       }
     }
     if (!firstTracerEnd) firstTracerEnd = endPt;
-    if (p === 0 || p % 2 === 0) spawnBulletTracer(muzzlePos, endPt, tracerCol, tracerLife, tracerOp);
+    if (p === 0 || p % 2 === 0) spawnBulletTracer(_shotOriginVec, endPt, tracerCol, tracerLife, tracerOp);
   }
 
   netBroadcast({
@@ -17577,7 +17959,7 @@ function performAttack() {
     sound: wDef.sound,
     sup: isSuppressed,
     col: tracerCol,
-    f: [ +muzzlePos.x.toFixed(2), +muzzlePos.y.toFixed(2), +muzzlePos.z.toFixed(2) ],
+    f: [ +_shotOriginVec.x.toFixed(2), +_shotOriginVec.y.toFixed(2), +_shotOriginVec.z.toFixed(2) ],
     e: [ +firstTracerEnd.x.toFixed(2), +firstTracerEnd.y.toFixed(2), +firstTracerEnd.z.toFixed(2) ]
   });
 }
@@ -17641,7 +18023,7 @@ function damageZombie(z, dmg, zone, dirVec, hitPoint, wDef = null) {
   }
 }
 
-function applyPvPDamageToRemote(rp, dmg, zoneOrHead, hitPoint, dirVec = null, wDef = null) {
+function applyPvPDamageToRemote(rp, dmg, zoneOrHead, hitPoint, dirVec = null, wDef = null, meta = null) {
   // Se estiver no mesmo TIME (Party), bloqueia fogo amigo!
   if (player.teamId && rp.teamId && player.teamId === rp.teamId) {
     showToast(`FOGO AMIGO BLOQUEADO // ${rp.nick} É DO SEU TIME!`);
@@ -17666,8 +18048,20 @@ function applyPvPDamageToRemote(rp, dmg, zoneOrHead, hitPoint, dirVec = null, wD
     impactSideDot,
     seed: Math.round((hitPoint ? (hitPoint.x * 13 + hitPoint.z * 7) : 1) + dmg)
   });
-  netBroadcast({
+  const activeW = getActiveWeaponObj();
+  const shotGroupId = (meta && meta.shotGroupId) || `${player.id}:g:${++gunState.shotSeq}`;
+  const shotId = (meta && meta.shotId) || `${shotGroupId}:${rp.id}`;
+  const weaponId = (meta && meta.weaponId) || (wDef && wDef.id) || (activeW && activeW.id) || '';
+  const penMult = (meta && Number.isFinite(meta.penMult)) ? +meta.penMult.toFixed(3) : 1.0;
+
+  const pkt = {
     t: 'pvp_hit',
+    shotId,
+    shotGroupId,
+    weaponId,
+    penMult,
+    isExplosion: !!(meta && meta.isExplosion),
+    isVehicle: !!(meta && meta.isVehicle),
     targetId: rp.id,
     attackerId: player.id,
     attackerNick: player.nick,
@@ -17676,7 +18070,29 @@ function applyPvPDamageToRemote(rp, dmg, zoneOrHead, hitPoint, dirVec = null, wD
     deathStyle,
     ax: +player.pos.x.toFixed(1),
     az: +player.pos.z.toFixed(1)
-  });
+  };
+
+  // Se o próprio HOST for o atirador, valida pela mesma autoridade PvP e roteia SOMENTE ao alvo!
+  if (netState.isHost) {
+    const verdict = hostPvpAuthority.validateHit(pkt, {
+      senderPlayerId: player.id,
+      attackerState: { dead: player.dead, teamId: player.teamId, pos: player.pos },
+      targetState: { dead: rp.dead, teamId: rp.teamId, pos: rp.pos },
+      nowMs: Date.now()
+    });
+    if (!verdict.ok) return;
+    pkt.dmg = verdict.damage;
+    pkt.hostValidated = true;
+    for (const conn of netState.clientConns.values()) {
+      if (conn.open && conn.playerId === rp.id) {
+        safeSendConn(conn, pkt);
+        return;
+      }
+    }
+    return;
+  }
+
+  netBroadcast(pkt);
 }
 
 /* ============================================================================
@@ -18288,7 +18704,12 @@ function updateVehicles(dt) {
           const localSide = relX * rightX + relZ * rightZ;
           if (localFwd > -hitLenBack && localFwd < hitLenFront && Math.abs(localSide) < hitHalfW) {
             sfx.playCrashImpact(0.55, v.pos);
-            applyPvPDamageToRemote(rp, Math.round(absSpd * 10), false, rp.pos);
+            const vehShotId = `${player.id}:veh:${v.id}:${Math.floor(performance.now() / 350)}:${rp.id}`;
+            applyPvPDamageToRemote(rp, Math.round(absSpd * 10), false, rp.pos, null, null, {
+              shotId: vehShotId,
+              shotGroupId: vehShotId,
+              isVehicle: true
+            });
             damageVehicle(v, v.isMoto ? 1.8 : 1.5, player.id, true);
           }
         }
@@ -19758,19 +20179,33 @@ function handleNetworkPacket(pkt, fromConn = null) {
     return;
   }
 
-  // Se este jogador for o HOST, retransmite eventos de mundo/combate para os outros clientes!
-  // Para pvp_hit (DayZ), roteia SOMENTE para o alvo (não vaza confirmação para o atirador/outros)!
+  // Se este jogador for o HOST, valida PvP autoritativamente e retransmite eventos de mundo/combate!
+  // Para pvp_hit (DayZ), valida identidade, time, estado vivo, cadência, alcance, deduplicação e teto de dano — e roteia SOMENTE ao alvo!
   if (netState.isHost && fromConn && pkt.t === 'pvp_hit') {
-    if (pkt.targetId && pkt.targetId !== player.id) {
-      let sentDirect = false;
+    const senderPid = (globalThis.knoxHostPersistence && globalThis.knoxHostPersistence.playerIdOf(fromConn.peer))
+      || fromConn.playerId
+      || null;
+    const attackerRp = pkt.attackerId ? remotePlayers.get(pkt.attackerId) : null;
+    const targetIsHost = pkt.targetId === player.id;
+    const targetState = targetIsHost
+      ? { dead: player.dead, teamId: player.teamId, pos: player.pos }
+      : (pkt.targetId ? remotePlayers.get(pkt.targetId) : null);
+    const verdict = hostPvpAuthority.validateHit(pkt, {
+      senderPlayerId: senderPid,
+      attackerState: attackerRp ? { dead: attackerRp.dead, teamId: attackerRp.teamId, pos: attackerRp.pos } : null,
+      targetState: targetState ? { dead: targetState.dead, teamId: targetState.teamId, pos: targetState.pos } : null,
+      nowMs: Date.now()
+    });
+    if (!verdict.ok) return;
+    pkt = { ...pkt, dmg: verdict.damage, shotId: verdict.shotId, zone: verdict.zone, hostValidated: true };
+    if (!targetIsHost) {
       for (const conn of netState.clientConns.values()) {
         if (conn !== fromConn && conn.open && conn.playerId === pkt.targetId) {
           safeSendConn(conn, pkt);
-          sentDirect = true;
           break;
         }
       }
-      if (!sentDirect) netBroadcast(pkt, fromConn);
+      return;
     }
   } else if (netState.isHost && fromConn) {
     const HOST_ONLY_PKTS = ['car_spawn', 'car_repair', 'z_spawn', 'dev_clear_z', 'env_sync', 'rules_sync'];
@@ -20279,6 +20714,19 @@ function handleNetworkPacket(pkt, fromConn = null) {
       if (typeof streamingTimer !== 'undefined') streamingTimer = 0;
     }
   } else if (pkt.t === 'pvp_hit' && pkt.targetId === player.id) {
+    // Deduplicação local por shotId (impede aplicar o mesmo impacto 2x por retransmissão/reconexão)
+    if (pkt.shotId) {
+      const nowDedup = Date.now();
+      if (_localReceivedShotIds.has(pkt.shotId)) return;
+      _localReceivedShotIds.set(pkt.shotId, nowDedup);
+      if (_localReceivedShotIds.size > 256) {
+        const cutoff = nowDedup - 15000;
+        for (const [k, ts] of _localReceivedShotIds.entries()) {
+          if (ts < cutoff || _localReceivedShotIds.size > 256) _localReceivedShotIds.delete(k);
+          else break;
+        }
+      }
+    }
     if (typeof pkt.deathStyle === 'number') player.deathStyle = pkt.deathStyle;
     const rawZone = pkt.zone || 'torso';
     const mappedZone = rawZone === 'head' ? 'head' : (rawZone === 'limb' ? (Math.random() < 0.5 ? 'leg' : 'arm') : 'torso');
@@ -21368,6 +21816,8 @@ function disconnectSession(opts = {}) {
   netState.pendingWorldChunks = null;
   netState.syncingWorld = false;
   netState.clientConns.clear();
+  hostPvpAuthority.reset();
+  _localReceivedShotIds.clear();
   for (const id of Array.from(remotePlayers.keys())) removeRemotePlayer(id);
   syncServerControlButtonsUI();
 }
@@ -27172,6 +27622,9 @@ try {
 window.__knoxInspect = {
   getState: () => ({
     isPlaying, fullMapOpen, isSoftwareGl,
+    rendererBackend: activeRendererBackend,
+    activeWeaponId: getActiveWeaponObj()?.id || null,
+    useFirstPersonView: !!gunState.useFirstPersonView,
     timeHours: timeOfDayState.hours,
     lampPoolCount: streetLampSystem.pointLights.length,
     lampPoolAllVisible: streetLampSystem.pointLights.every(l => l.visible === true),
@@ -27196,6 +27649,66 @@ window.__knoxInspect = {
     routeDistance: tacticalMapState.routeCache ? tacticalMapState.routeCache.distanceMeters : null,
     playerTeamId: player.teamId
   }),
+  inspectWeaponScope: async (wId, mode = '1p_hip') => {
+    const wDef = WEAPON_DEFS[wId];
+    if (!wDef) return null;
+    await loadWeaponTemplate(wId);
+    inventory.weapons[1] = {
+      id: wId,
+      mag: wDef.magSize || 5,
+      attachments: { optic: null, muzzle: null, side: null, under: null }
+    };
+    equipSlot(1);
+    gunState.equipT = 0;
+    gunState.cooldown = 0;
+    if (mode === '1p_ads') {
+      player.firstPerson = true;
+      player.adsFirstPersonToggle = true;
+      gunState.adsAlpha = 1.0;
+    } else if (mode === '1p_hip') {
+      player.firstPerson = true;
+      player.adsFirstPersonToggle = false;
+      gunState.adsAlpha = 0.0;
+    } else {
+      player.firstPerson = false;
+      player.adsFirstPersonToggle = false;
+      gunState.adsAlpha = 0.0;
+    }
+    updateCameraAndWeaponViewmodel(0.016);
+    const muz = getMuzzleWorldPos(new THREE.Vector3());
+    const fpA = fpWeaponMeshes[wId];
+    const tpA = tpWeaponMeshes[wId];
+    const summarizeMats = (asm) => {
+      if (!asm || !asm.builtInOpticMeshes) return [];
+      const out = [];
+      for (const mesh of asm.builtInOpticMeshes) {
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (!m) continue;
+          out.push({
+            mesh: mesh.name,
+            name: m.name,
+            transparent: !!m.transparent,
+            opacity: m.opacity,
+            depthWrite: m.depthWrite,
+            cutoutActive: m.userData?.scopeCutoutUniform ? m.userData.scopeCutoutUniform.value : null,
+            pupilRadius: m.userData?.scopePupilVec3 ? +m.userData.scopePupilVec3.z.toFixed(4) : null
+          });
+        }
+      }
+      return out;
+    };
+    return {
+      weaponId: wId,
+      mode,
+      useFirstPersonView: gunState.useFirstPersonView,
+      fpRigVisible: fpWeaponRig.visible,
+      muzzleDistFromCam: +muz.distanceTo(camera.position).toFixed(3),
+      scopeOverlayDisplay: document.getElementById('scope-overlay')?.style.display || '',
+      fpScopeMats: summarizeMats(fpA),
+      tpScopeMats: summarizeMats(tpA)
+    };
+  },
   setTime: (h) => { setTimeOfDay(h, false); updateStreetlightPool(1.0); },
   toggleFullMap: (open) => toggleFullMapModal(open),
   spawnMotoAndMount: (styleIdx = 4, mode = 'driver') => {

@@ -35,7 +35,12 @@ import {
   findZombieTacticalPath,
   selectZombieAnimState,
   computeZombieUpdatePolicy,
-  packSpatialCellKey
+  packSpatialCellKey,
+  computeScopePupilMetrics,
+  collectGridCellsAlongRay,
+  classifyCoverMaterial,
+  computePenetrationStep,
+  createHostPvpAuthority
 } from '../public/js/tactical-logic.js';
 
 test('team-only map visibility hides players without team or on different teams', () => {
@@ -496,4 +501,120 @@ test('packSpatialCellKey produces unique collision-free integer keys across nega
     }
   }
 });
+
+test('computeScopePupilMetrics separates rear ocular and front objective lenses so pupil never eats the scope housing', () => {
+  // Simula os dois discos octogonais do native_scope da SR-76 (SniperRifle_6.obj):
+  // ocular traseira X=0.056 (r=0.094) e objetiva frontal X=1.929 (r=0.153)
+  const pts = [];
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    pts.push([0.056, 0.57 + Math.cos(a) * 0.094, Math.sin(a) * 0.094]);
+    pts.push([1.929, 0.57 + Math.cos(a) * 0.153, Math.sin(a) * 0.153]);
+  }
+  const m = computeScopePupilMetrics(pts, { pupilRatio: 0.88 });
+  assert.ok(m);
+  assert.ok(Math.abs(m.centerY - 0.57) < 0.002);
+  assert.ok(Math.abs(m.centerZ) < 0.002);
+  assert.ok(m.rearRadius < 0.10 && m.rearRadius > 0.085, `rearRadius=${m.rearRadius}`);
+  assert.ok(m.frontRadius > 0.145, `frontRadius=${m.frontRadius}`);
+  // Regressão crítica: antes o raio era ~0.141 (da lente frontal), apagando o tubo e o aro traseiro (0.125)!
+  assert.ok(m.pupilRadius < 0.090, `pupilRadius (${m.pupilRadius}) must stay inside rear ocular rim (0.094)`);
+  assert.ok(m.pupilRadius > 0.075);
+});
+
+test('collectGridCellsAlongRay traverses spatial grid up to 640m beyond the old 130m shoot cache', () => {
+  const cells = collectGridCellsAlongRay(10, 10, 1, 0, 520, 32, 0);
+  const startKey = packSpatialCellKey(0, 0);
+  const midKey = packSpatialCellKey(8, 0);   // ~256m
+  const farKey = packSpatialCellKey(16, 0);  // ~512m
+  assert.equal(cells[0], startKey);
+  assert.ok(cells.includes(midKey), 'must include 256m cell');
+  assert.ok(cells.includes(farKey), 'must include 512m cell');
+  assert.ok(cells.length >= 16);
+});
+
+test('computePenetrationStep differentiates material classes and real obstacle thickness', () => {
+  // Vidro atravessa com custo zero
+  const glass = computePenetrationStep({ surface: 'glass', isGlass: true, thicknessM: 0.02, penPower: 0, currentDmg: 50 });
+  assert.equal(glass.penetrated, true);
+  assert.equal(glass.cost, 0);
+  assert.ok(glass.nextDmg >= 47);
+
+  // Porta de madeira fina (0.08m) é vazada por 5.56 (penPower=1.0)
+  const thinDoor = computePenetrationStep({ surface: 'wood', isDoor: true, thicknessM: 0.08, penPower: 1.0, currentDmg: 48 });
+  assert.equal(thinDoor.penetrated, true);
+  assert.ok(thinDoor.remainingPen < 1.0 && thinDoor.nextDmg < 48);
+
+  // Parede de concreto grossa (0.55m) para 7.62 (penPower=2.0) e até .50 BMG (penPower=3.2)
+  const thickConcrete762 = computePenetrationStep({ surface: 'concrete', thicknessM: 0.55, penPower: 2.0, currentDmg: 58 });
+  assert.equal(thickConcrete762.penetrated, false);
+  const thickConcrete50 = computePenetrationStep({ surface: 'concrete', thicknessM: 0.55, penPower: 3.2, currentDmg: 295, isHeavySniper: true });
+  assert.equal(thickConcrete50.penetrated, false);
+
+  // Concreto fino (0.18m) é vazado pela M82 .50 (penPower=3.2), mas para 5.56 (penPower=1.0)
+  const thinConcrete50 = computePenetrationStep({ surface: 'concrete', thicknessM: 0.18, penPower: 3.2, currentDmg: 295, isHeavySniper: true });
+  assert.equal(thinConcrete50.penetrated, true);
+  assert.ok(thinConcrete50.nextDmg > 120 && thinConcrete50.nextDmg < 250);
+  const thinConcrete556 = computePenetrationStep({ surface: 'concrete', thicknessM: 0.18, penPower: 1.0, currentDmg: 48 });
+  assert.equal(thinConcrete556.penetrated, false);
+});
+
+test('createHostPvpAuthority enforces sender identity, friendly fire, shotId deduplication, cadence, and authoritative damage', () => {
+  const catalog = {
+    assault_rifle: { dmg: 48, delay: 0.08, range: 215, melee: false },
+    heavy_sniper: { dmg: 295, delay: 0.62, range: 640, melee: false }
+  };
+  const auth = createHostPvpAuthority(catalog);
+  const pA = { id: 'pA', teamId: 'alpha', dead: false, pos: { x: 0, y: 0, z: 0 } };
+  const pB = { id: 'pB', teamId: 'bravo', dead: false, pos: { x: 40, y: 0, z: 0 } };
+  const pAlly = { id: 'pAlly', teamId: 'alpha', dead: false, pos: { x: 10, y: 0, z: 0 } };
+
+  // 1. Disparo válido: dano falsificado (9999) é reduzido ao teto autoritativo da arma (48 torso)
+  const okHit = auth.validateHit(
+    { shotId: 'pA:1#0', shotGroupId: 'pA:1', attackerId: 'pA', targetId: 'pB', weaponId: 'assault_rifle', zone: 'torso', dmg: 9999, penMult: 1.0 },
+    { senderPlayerId: 'pA', attackerState: pA, targetState: pB, nowMs: 1000 }
+  );
+  assert.equal(okHit.ok, true);
+  assert.equal(okHit.damage, 48);
+
+  // 2. Pacote duplicado com mesmo shotId+targetId é rejeitado (zero dano duplo!)
+  const dupHit = auth.validateHit(
+    { shotId: 'pA:1#0', shotGroupId: 'pA:1', attackerId: 'pA', targetId: 'pB', weaponId: 'assault_rifle', zone: 'torso', dmg: 48, penMult: 1.0 },
+    { senderPlayerId: 'pA', attackerState: pA, targetState: pB, nowMs: 1005 }
+  );
+  assert.equal(dupHit.ok, false);
+  assert.equal(dupHit.reason, 'duplicate_shot');
+
+  // 3. Fogo amigo bloqueado no Host mesmo se cliente omitir a checagem
+  const ffHit = auth.validateHit(
+    { shotId: 'pA:2#0', shotGroupId: 'pA:2', attackerId: 'pA', targetId: 'pAlly', weaponId: 'assault_rifle', zone: 'head', dmg: 144 },
+    { senderPlayerId: 'pA', attackerState: pA, targetState: pAlly, nowMs: 1200 }
+  );
+  assert.equal(ffHit.ok, false);
+  assert.equal(ffHit.reason, 'friendly_fire');
+
+  // 4. Spoofing de attackerId diferente da conexão remetente é bloqueado
+  const spoofHit = auth.validateHit(
+    { shotId: 'pB:1#0', shotGroupId: 'pB:1', attackerId: 'pB', targetId: 'pA', weaponId: 'assault_rifle', zone: 'torso', dmg: 48 },
+    { senderPlayerId: 'pA', attackerState: pB, targetState: pA, nowMs: 1300 }
+  );
+  assert.equal(spoofHit.ok, false);
+  assert.equal(spoofHit.reason, 'spoofed_attacker');
+
+  // 5. Cadência impossível (disparo novo em 10ms com sniper de 620ms) é bloqueada
+  const snip1 = auth.validateHit(
+    { shotId: 'pA:3#0', shotGroupId: 'pA:3', attackerId: 'pA', targetId: 'pB', weaponId: 'heavy_sniper', zone: 'torso', dmg: 295 },
+    { senderPlayerId: 'pA', attackerState: pA, targetState: pB, nowMs: 2000 }
+  );
+  assert.equal(snip1.ok, true);
+  assert.equal(snip1.damage, 295);
+
+  const snipTooFast = auth.validateHit(
+    { shotId: 'pA:4#0', shotGroupId: 'pA:4', attackerId: 'pA', targetId: 'pB', weaponId: 'heavy_sniper', zone: 'torso', dmg: 295 },
+    { senderPlayerId: 'pA', attackerState: pA, targetState: pB, nowMs: 2050 }
+  );
+  assert.equal(snipTooFast.ok, false);
+  assert.equal(snipTooFast.reason, 'fire_rate_exceeded');
+});
+
 

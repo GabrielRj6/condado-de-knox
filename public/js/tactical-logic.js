@@ -2617,3 +2617,385 @@ export function computeZombieUpdatePolicy({
     maxVisSimDist
   };
 }
+
+/**
+ * Mede separadamente a lente ocular (traseira, menor X) e a lente objetiva (frontal, maior X)
+ * de uma luneta em espaço local do OBJ (+X = cano), evitando que o raio maior da objetiva
+ * recorte o tubo central ou o aro ocular traseiro.
+ */
+export function computeScopePupilMetrics(glassPoints, opts = {}) {
+  const pupilRatio = Number.isFinite(opts.pupilRatio) ? opts.pupilRatio : 0.88;
+  if (!Array.isArray(glassPoints) || glassPoints.length === 0) {
+    return null;
+  }
+
+  let minX = Infinity, maxX = -Infinity;
+  for (let i = 0; i < glassPoints.length; i++) {
+    const p = glassPoints[i];
+    if (!p || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) continue;
+    if (p[0] < minX) minX = p[0];
+    if (p[0] > maxX) maxX = p[0];
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return null;
+
+  const spanX = maxX - minX;
+  const splitTwoLenses = spanX > 0.05;
+  const midX = (minX + maxX) * 0.5;
+
+  const measureGroup = (pts) => {
+    let y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity, xSum = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      xSum += p[0];
+      if (p[1] < y0) y0 = p[1];
+      if (p[1] > y1) y1 = p[1];
+      if (p[2] < z0) z0 = p[2];
+      if (p[2] > z1) z1 = p[2];
+    }
+    const cy = (y0 + y1) * 0.5;
+    const cz = (z0 + z1) * 0.5;
+    const radius = Math.min(y1 - y0, z1 - z0) * 0.5;
+    return { x: xSum / pts.length, y: cy, z: cz, radius };
+  };
+
+  let rear = null;
+  let front = null;
+  if (splitTwoLenses) {
+    const rearPts = [];
+    const frontPts = [];
+    for (let i = 0; i < glassPoints.length; i++) {
+      const p = glassPoints[i];
+      if (!p || !Number.isFinite(p[0])) continue;
+      if (p[0] <= midX) rearPts.push(p);
+      else frontPts.push(p);
+    }
+    if (rearPts.length > 0) rear = measureGroup(rearPts);
+    if (frontPts.length > 0) front = measureGroup(frontPts);
+  }
+
+  if (!rear || !front) {
+    const all = measureGroup(glassPoints.filter(p => p && Number.isFinite(p[0])));
+    rear = rear || all;
+    front = front || all;
+  }
+
+  const limitingRadius = Math.max(0.002, Math.min(rear.radius, front.radius));
+  const maxAllowedRadius = Number.isFinite(opts.maxTubeRadius) && opts.maxTubeRadius > 0
+    ? Math.min(limitingRadius, opts.maxTubeRadius * 0.94)
+    : limitingRadius;
+  const pupilRadius = Math.max(0.002, maxAllowedRadius * pupilRatio);
+
+  return {
+    centerX: rear.x,
+    centerY: rear.y,
+    centerZ: rear.z,
+    frontCenterX: front.x,
+    frontCenterY: front.y,
+    frontCenterZ: front.z,
+    rearRadius: rear.radius,
+    frontRadius: front.radius,
+    pupilRadius
+  };
+}
+
+/**
+ * Percorre em O(N) via 2D DDA (Amanatides-Woo) todas as células da grade espacial interceptadas
+ * por um raio (ox, oz) + t*(dx, dz) até maxDist, independente da distância de renderização gráfica.
+ * Retorna chaves empacotadas compatíveis com packSpatialCellKey(gx, gz).
+ */
+export function collectGridCellsAlongRay(ox, oz, dx, dz, maxDist, cellSize = 32, padCells = 0) {
+  const safeCell = Math.max(1, Number(cellSize) || 32);
+  const safeDist = Math.max(0, Number(maxDist) || 0);
+  const hLen = Math.hypot(dx, dz);
+
+  let gx = Math.floor(ox / safeCell);
+  let gz = Math.floor(oz / safeCell);
+  const out = [];
+  const seen = padCells > 0 ? new Set() : null;
+
+  const pushCell = (cx, cz) => {
+    if (padCells <= 0) {
+      out.push(packSpatialCellKey(cx, cz));
+      return;
+    }
+    for (let px = -padCells; px <= padCells; px++) {
+      for (let pz = -padCells; pz <= padCells; pz++) {
+        const k = packSpatialCellKey(cx + px, cz + pz);
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push(k);
+        }
+      }
+    }
+  };
+
+  pushCell(gx, gz);
+  if (safeDist <= 1e-4 || hLen <= 1e-6) return out;
+
+  const rdx = dx / hLen;
+  const rdz = dz / hLen;
+  const horizDist = safeDist * Math.min(1, hLen);
+
+  const stepX = rdx >= 0 ? 1 : -1;
+  const stepZ = rdz >= 0 ? 1 : -1;
+  const tDeltaX = Math.abs(rdx) > 1e-8 ? Math.abs(safeCell / rdx) : Infinity;
+  const tDeltaZ = Math.abs(rdz) > 1e-8 ? Math.abs(safeCell / rdz) : Infinity;
+
+  const nextBoundX = (gx + (stepX > 0 ? 1 : 0)) * safeCell;
+  const nextBoundZ = (gz + (stepZ > 0 ? 1 : 0)) * safeCell;
+  let tMaxX = Math.abs(rdx) > 1e-8 ? (nextBoundX - ox) / rdx : Infinity;
+  let tMaxZ = Math.abs(rdz) > 1e-8 ? (nextBoundZ - oz) / rdz : Infinity;
+
+  const maxSteps = Math.min(256, Math.ceil(horizDist / safeCell) * 3 + 4);
+  let t = 0;
+  for (let s = 0; s < maxSteps; s++) {
+    if (tMaxX < tMaxZ) {
+      t = tMaxX;
+      if (t > horizDist) break;
+      gx += stepX;
+      tMaxX += tDeltaX;
+    } else {
+      t = tMaxZ;
+      if (t > horizDist) break;
+      gz += stepZ;
+      tMaxZ += tDeltaZ;
+    }
+    pushCell(gx, gz);
+  }
+  return out;
+}
+
+/**
+ * Classifica o material físico de cobertura balística para cálculo realista de penetração.
+ */
+export function classifyCoverMaterial(surface, opts = {}) {
+  if (opts.isGlass) return 'glass';
+  if (opts.isDoor) return 'wood';
+  const s = String(surface || 'concrete').toLowerCase();
+  if (s === 'grass' || s === 'dirt' || s === 'asphalt' || s === 'terrain' || s === 'road' || s === 'ground') return 'ground';
+  if (s.includes('glass') || s.includes('window')) return 'glass';
+  if (s.includes('foliage') || s.includes('leaf') || s.includes('leaves') || s.includes('bush')) return 'foliage';
+  if (s.includes('wood') || s.includes('plank') || s.includes('fence') || s.includes('timber') || s.includes('door')) return 'wood';
+  if (s.includes('drywall') || s.includes('plaster') || s.includes('stucco') || s.includes('gypsum')) return 'plaster';
+  if (s.includes('metal') || s.includes('steel') || s.includes('iron') || s.includes('vehicle') || s.includes('armor')) return 'metal';
+  return 'concrete';
+}
+
+/**
+ * Calcula penetração balística por material e espessura real (metros) entre entrada e saída.
+ * - Vidro atravessa com custo zero;
+ * - Madeira fina/porta (<= 0.20m) é vazada por 5.56 / 7.62 / .308 / .50;
+ * - Concreto grosso (> 0.45m) para calibres comuns;
+ * - Metal grosso exige poder antimaterial (.50 BMG).
+ */
+export function computePenetrationStep({
+  surface = 'concrete',
+  thicknessM = 0.25,
+  penPower = 0,
+  currentDmg = 0,
+  isHeavySniper = false,
+  isDoor = false,
+  isGlass = false,
+  normalY = 0
+} = {}) {
+  const materialClass = classifyCoverMaterial(surface, { isDoor, isGlass });
+  const thick = Math.max(0.02, Math.min(4.0, Number.isFinite(thicknessM) ? thicknessM : 0.25));
+
+  if (materialClass === 'glass') {
+    return {
+      penetrated: true,
+      remainingPen: penPower,
+      nextDmg: Math.max(1, currentDmg * 0.96),
+      cost: 0,
+      materialClass
+    };
+  }
+
+  if (materialClass === 'ground' || normalY > 0.78) {
+    return {
+      penetrated: false,
+      remainingPen: 0,
+      nextDmg: 0,
+      cost: Infinity,
+      materialClass: 'ground'
+    };
+  }
+
+  let cost = 2.0;
+  let dmgRetain = 0.55;
+
+  if (materialClass === 'foliage') {
+    cost = 0.20;
+    dmgRetain = 0.92;
+  } else if (materialClass === 'wood') {
+    cost = 0.55 + thick * 1.45;
+    dmgRetain = Math.max(0.45, Math.min(0.84, 0.84 - thick * 0.45));
+  } else if (materialClass === 'plaster') {
+    cost = 0.70 + thick * 1.90;
+    dmgRetain = Math.max(0.40, Math.min(0.78, 0.78 - thick * 0.55));
+  } else if (materialClass === 'concrete') {
+    cost = 1.45 + thick * 3.60;
+    dmgRetain = Math.max(0.24, Math.min(isHeavySniper ? 0.72 : 0.56, (isHeavySniper ? 0.72 : 0.56) - thick * 0.55));
+  } else if (materialClass === 'metal') {
+    cost = 1.75 + thick * 4.50;
+    dmgRetain = Math.max(0.20, Math.min(isHeavySniper ? 0.68 : 0.50, (isHeavySniper ? 0.68 : 0.50) - thick * 0.60));
+  }
+
+  if (penPower < cost || currentDmg <= 1) {
+    return {
+      penetrated: false,
+      remainingPen: 0,
+      nextDmg: 0,
+      cost,
+      materialClass
+    };
+  }
+
+  const nextPen = Math.max(0, +(penPower - cost).toFixed(3));
+  const nextDmg = Math.max(1, currentDmg * dmgRetain);
+  return {
+    penetrated: true,
+    remainingPen: nextPen,
+    nextDmg,
+    cost,
+    materialClass
+  };
+}
+
+/**
+ * Autoridade PvP do Host: valida identidade do atirador, equipe (fogo amigo),
+ * estado vivo/conectado, cadência por arma, alcance máximo, deduplicação por shotId+targetId
+ * e calcula o dano autoritativo a partir da ficha da arma (impede spoofing de dano ou aplicação dupla).
+ */
+export function createHostPvpAuthority(weaponCatalog = {}, opts = {}) {
+  const maxHistory = Math.max(64, opts.maxShotHistory || 512);
+  const processedShotTargets = new Map(); // `${shotId}:${targetId}` -> timestamp
+  const lastShotByAttacker = new Map();   // attackerId -> { groupId, atMs }
+
+  const pruneHistory = (nowMs) => {
+    if (processedShotTargets.size <= maxHistory) return;
+    const cutoff = nowMs - 15000;
+    for (const [k, ts] of processedShotTargets.entries()) {
+      if (ts < cutoff || processedShotTargets.size > maxHistory) {
+        processedShotTargets.delete(k);
+      } else {
+        break;
+      }
+    }
+  };
+
+  function validateHit(pkt, ctx = {}) {
+    const nowMs = Number.isFinite(ctx.nowMs) ? ctx.nowMs : Date.now();
+    if (!pkt || typeof pkt !== 'object') return { ok: false, reason: 'invalid_packet' };
+
+    const targetId = String(pkt.targetId || '').trim();
+    const attackerId = String(pkt.attackerId || '').trim();
+    if (!targetId || !attackerId) return { ok: false, reason: 'missing_ids' };
+
+    // Impede que um cliente envie pvp_hit falsificando attackerId de outro jogador
+    if (ctx.senderPlayerId && String(ctx.senderPlayerId) !== attackerId) {
+      return { ok: false, reason: 'spoofed_attacker' };
+    }
+
+    const isExplosion = !!pkt.isExplosion;
+    const isVehicle = !!pkt.isVehicle;
+    if (attackerId === targetId && !isExplosion) {
+      return { ok: false, reason: 'self_hit' };
+    }
+
+    const attacker = ctx.attackerState || null;
+    const target = ctx.targetState || null;
+    if (attacker && attacker.dead) return { ok: false, reason: 'attacker_dead' };
+    if (target && target.dead) return { ok: false, reason: 'target_dead' };
+
+    // Validação autoritativa de equipe no Host (fogo amigo bloqueado)
+    if (attacker && target && attacker.teamId && target.teamId && String(attacker.teamId) === String(target.teamId)) {
+      return { ok: false, reason: 'friendly_fire' };
+    }
+
+    const rawShotId = String(pkt.shotId || '').trim();
+    const shotId = rawShotId || `${attackerId}:${pkt.weaponId || 'raw'}:${Math.floor(nowMs / 50)}`;
+    const dedupeKey = `${shotId}:${targetId}`;
+    if (processedShotTargets.has(dedupeKey)) {
+      return { ok: false, reason: 'duplicate_shot' };
+    }
+
+    const zone = pkt.zone === 'head' ? 'head' : (pkt.zone === 'limb' ? 'limb' : 'torso');
+
+    // Casos especiais: explosão (foguete/granada) ou atropelamento por veículo
+    if (isExplosion || isVehicle) {
+      const cap = isExplosion ? 320 : 220;
+      const clampedDmg = Math.max(1, Math.min(cap, Math.round(Number(pkt.dmg) || 0)));
+      processedShotTargets.set(dedupeKey, nowMs);
+      pruneHistory(nowMs);
+      return {
+        ok: true,
+        reason: 'ok',
+        shotId,
+        weaponId: pkt.weaponId || (isExplosion ? 'explosion' : 'vehicle'),
+        zone,
+        damage: clampedDmg
+      };
+    }
+
+    const weaponId = String(pkt.weaponId || '').trim();
+    const wDef = weaponId ? weaponCatalog[weaponId] : null;
+    if (!wDef) {
+      return { ok: false, reason: 'unknown_weapon' };
+    }
+
+    // Validação de cadência por grupo de disparo (pellets de escopeta compartilham o mesmo shotGroupId)
+    const shotGroupId = String(pkt.shotGroupId || shotId.split('#')[0]);
+    const prevShot = lastShotByAttacker.get(attackerId);
+    const minIntervalMs = Math.max(30, (Number(wDef.delay) || 0.08) * 1000 * 0.52);
+    if (prevShot && prevShot.groupId !== shotGroupId && (nowMs - prevShot.atMs) < minIntervalMs) {
+      return { ok: false, reason: 'fire_rate_exceeded' };
+    }
+
+    // Validação de alcance (quando posições de atacante e alvo são conhecidas pelo Host)
+    if (attacker && target && attacker.pos && target.pos && Number.isFinite(wDef.range)) {
+      const dx = (target.pos.x || 0) - (attacker.pos.x || 0);
+      const dy = (target.pos.y || 0) - (attacker.pos.y || 0);
+      const dz = (target.pos.z || 0) - (attacker.pos.z || 0);
+      const dist = Math.hypot(dx, dy, dz);
+      const maxAllowed = wDef.range * 1.18 + 8.0;
+      if (dist > maxAllowed) {
+        return { ok: false, reason: 'out_of_range' };
+      }
+    }
+
+    // Cálculo autoritativo de dano no Host com base na arma, zona e atenuação de penetração (0..1)
+    const baseDmg = Math.max(1, Number(wDef.dmg) || 25);
+    const zoneMult = wDef.melee
+      ? (zone === 'head' ? 2.2 : 1.0)
+      : (zone === 'head' ? 3.0 : (zone === 'limb' ? 0.75 : 1.0));
+    const rawPenMult = Number.isFinite(pkt.penMult) ? pkt.penMult : 1.0;
+    const clampedPenMult = Math.max(0.15, Math.min(1.0, rawPenMult));
+    const maxAuthoritative = Math.max(1, Math.round(baseDmg * zoneMult * clampedPenMult));
+    const reportedDmg = Number.isFinite(pkt.dmg) && pkt.dmg > 0 ? Math.round(pkt.dmg) : maxAuthoritative;
+    // Nunca permite dano acima do teto autoritativo da arma/zona/penetração
+    const finalDamage = Math.max(1, Math.min(maxAuthoritative, reportedDmg));
+
+    lastShotByAttacker.set(attackerId, { groupId: shotGroupId, atMs: nowMs });
+    processedShotTargets.set(dedupeKey, nowMs);
+    pruneHistory(nowMs);
+
+    return {
+      ok: true,
+      reason: 'ok',
+      shotId,
+      weaponId,
+      zone,
+      damage: finalDamage
+    };
+  }
+
+  return {
+    validateHit,
+    reset() {
+      processedShotTargets.clear();
+      lastShotByAttacker.clear();
+    }
+  };
+}
+
