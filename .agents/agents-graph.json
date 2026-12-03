@@ -1,0 +1,185 @@
+{
+  "schemaVersion": "1.0.0",
+  "project": "Condado de Knox",
+  "status": "ACTIVE_AND_EXPANDABLE",
+  "rulebook": ".agents/rules/modularization-and-token-economy.md",
+  "memoryFile": ".agents/memory.md",
+  "codeIndexFile": ".agents/CODE_INDEX.json",
+  "lead": {
+    "id": "lead-orchestrator",
+    "role": "Lead Architect & Token-Economy Orchestrator",
+    "promptFile": ".agents/subagents/lead-orchestrator.md",
+    "humanFacing": true,
+    "ownedPaths": [
+      "AGENTS.md",
+      ".agents/",
+      "package.json",
+      "tools/",
+      "public/js/tactical-logic.js",
+      "public/js/game-main.js"
+    ],
+    "tokenBudget": {
+      "maxFullFileReadsPerTurn": 2,
+      "indexFirstMandatory": true
+    }
+  },
+  "subagents": [
+    {
+      "id": "world-architect",
+      "domain": "Procedural Chunks, OSM/Google Maps Real World, Buildings, Stairs, Solid Roofs & Arena PvP",
+      "promptFile": ".agents/subagents/world-architect.md",
+      "ownedPaths": [
+        "public/js/logic/world-chunks.js",
+        "public/js/logic/arena-mode.js"
+      ],
+      "sharedTouchpoints": [
+        "public/js/game-main.js#world-builders",
+        "public/js/game-main.js#arena-generator"
+      ],
+      "handsOffTo": ["qa-verifier", "lead-orchestrator"],
+      "tokenBudget": {
+        "maxLinesPerRead": 250,
+        "extractThresholdLines": 80
+      }
+    },
+    {
+      "id": "combat-ballistics",
+      "domain": "Weapons PBR Catalog, Ballistics, Penetration, Scopes, Bone Hitboxes, Recoil & Armor",
+      "promptFile": ".agents/subagents/combat-ballistics.md",
+      "ownedPaths": [
+        "public/js/logic/combat-ballistics.js",
+        "public/js/data/weapons-catalog.js"
+      ],
+      "sharedTouchpoints": [
+        "public/js/game-main.js#weapons-pbr",
+        "public/js/game-main.js#ballistics-hitboxes"
+      ],
+      "handsOffTo": ["qa-verifier", "lead-orchestrator"],
+      "tokenBudget": {
+        "maxLinesPerRead": 250,
+        "extractThresholdLines": 80
+      }
+    },
+    {
+      "id": "multiplayer-sync",
+      "domain": "WebRTC PeerJS, Host PvP Authority, F1 Admin Relay, Anti-Alt-Tab Sync, Loot Respawn & Persistence",
+      "promptFile": ".agents/subagents/multiplayer-sync.md",
+      "ownedPaths": [
+        "public/js/logic/multiplayer-authority.js",
+        "public/knox-persistence.js",
+        "server.mjs",
+        "api/servers.js"
+      ],
+      "sharedTouchpoints": [
+        "public/js/game-main.js#network-peerjs",
+        "public/js/game-main.js#loot-respawn"
+      ],
+      "handsOffTo": ["qa-verifier", "lead-orchestrator"],
+      "tokenBudget": {
+        "maxLinesPerRead": 250,
+        "extractThresholdLines": 80
+      }
+    },
+    {
+      "id": "renderer-perf",
+      "domain": "WebGPU/WebGL2 Pipeline, Shadows, Anti-Aliasing, Zombie AI/LOD, Vehicles & 3D Spatial Audio",
+      "promptFile": ".agents/subagents/renderer-perf.md",
+      "ownedPaths": [
+        "public/js/logic/zombie-ai.js",
+        "public/js/logic/vehicles-audio.js",
+        "public/js/systems/sound-engine.js",
+        "public/js/asset-library.js"
+      ],
+      "sharedTouchpoints": [
+        "public/js/game-main.js#renderer-perf",
+        "public/js/game-main.js#zombies-runtime"
+      ],
+      "handsOffTo": ["qa-verifier", "lead-orchestrator"],
+      "tokenBudget": {
+        "maxLinesPerRead": 250,
+        "extractThresholdLines": 80
+      }
+    },
+    {
+      "id": "ui-hud-ux",
+      "domain": "HTML Shell, HUD & Menus CSS, Spawn Modal, Arena Loadout Picker, Minimap & Config Presets",
+      "promptFile": ".agents/subagents/ui-hud-ux.md",
+      "ownedPaths": [
+        "public/index.html",
+        "public/css/knox-hud.css",
+        "public/js/data/game-config.js"
+      ],
+      "sharedTouchpoints": [
+        "public/js/game-main.js#ui-hud-minimap",
+        "public/js/game-main.js#spawn-modal"
+      ],
+      "handsOffTo": ["qa-verifier", "lead-orchestrator"],
+      "tokenBudget": {
+        "maxLinesPerRead": 250,
+        "extractThresholdLines": 80
+      }
+    },
+    {
+      "id": "qa-verifier",
+      "domain": "Unit Tests, Syntax & Modularity Guard, Live Chromium Verification & Regression Checker",
+      "promptFile": ".agents/subagents/qa-verifier.md",
+      "ownedPaths": [
+        "tests/"
+      ],
+      "tools": [
+        "npm test",
+        "npm run build",
+        "npm run lint",
+        "npm run index:code",
+        "playwright-cli"
+      ],
+      "handsOffTo": ["lead-orchestrator", "world-architect", "combat-ballistics", "multiplayer-sync", "renderer-perf", "ui-hud-ux"],
+      "tokenBudget": {
+        "maxScreenshotsPerRound": 3
+      }
+    }
+  ],
+  "edges": [
+    { "from": "operator", "to": "lead-orchestrator", "carries": "feature_or_bug_brief" },
+    { "from": "lead-orchestrator", "to": "world-architect", "carries": "world_structure_task + index_slices", "condition": "map|chunks|osm|houses|roofs|stairs|arena" },
+    { "from": "lead-orchestrator", "to": "combat-ballistics", "carries": "weapon_ballistics_task + index_slices", "condition": "weapons|scopes|hitboxes|armor|recoil|penetration" },
+    { "from": "lead-orchestrator", "to": "multiplayer-sync", "carries": "network_sync_task + index_slices", "condition": "peerjs|host|pvp_sync|f1_relay|loot_respawn|server" },
+    { "from": "lead-orchestrator", "to": "renderer-perf", "carries": "perf_ai_audio_task + index_slices", "condition": "fps|webgpu|webgl|lod|shadows|zombies|vehicles|audio" },
+    { "from": "lead-orchestrator", "to": "ui-hud-ux", "carries": "hud_css_modal_task + index_slices", "condition": "html|css|hud|menu|minimap|spawn_modal|settings" },
+    { "from": "world-architect", "to": "qa-verifier", "carries": "module_patch + unit_tests + checklist" },
+    { "from": "combat-ballistics", "to": "qa-verifier", "carries": "module_patch + unit_tests + checklist" },
+    { "from": "multiplayer-sync", "to": "qa-verifier", "carries": "module_patch + unit_tests + checklist" },
+    { "from": "renderer-perf", "to": "qa-verifier", "carries": "module_patch + unit_tests + checklist" },
+    { "from": "ui-hud-ux", "to": "qa-verifier", "carries": "ui_patch + visual_checklist" },
+    { "from": "qa-verifier", "to": "lead-orchestrator", "carries": "verified_pass_report_or_escalated_blocker" },
+    { "from": "lead-orchestrator", "to": "operator", "carries": "verified_release_summary + approval_gate" }
+  ],
+  "parallelGroups": [
+    {
+      "name": "domain-execution-fanout",
+      "description": "Independent domain subagents execute concurrently on disjoint ownedPaths, then join at qa-verifier",
+      "members": ["world-architect", "combat-ballistics", "multiplayer-sync", "renderer-perf", "ui-hud-ux"],
+      "joinAt": "qa-verifier"
+    }
+  ],
+  "qualityLoop": {
+    "checker": "qa-verifier",
+    "maxRounds": 2,
+    "onFail": "route_exact_fixes_to_responsible_subagent",
+    "onMaxRoundsExceeded": "escalate_to_operator_with_exact_remaining_failures"
+  },
+  "weeklyImprovementLoop": {
+    "owner": "lead-orchestrator",
+    "cadence": "weekly",
+    "metrics": ["tokens_per_session", "first_pass_qa_rate", "game_main_line_count"],
+    "action": "propose_one_targeted_prompt_or_extraction_upgrade_requiring_operator_approval"
+  },
+  "expansionProtocol": {
+    "addSubagentSteps": [
+      "Create .agents/subagents/<new-agent>.md using standard JOB/OWNED FILES/INPUT/OUTPUT/DONE WELL/NEVER/HANDS WORK TO/ASK ME FIRST schema",
+      "Register node and routing edges in .agents/agents-graph.json with disjoint ownedPaths",
+      "Update Mermaid & arrow diagram in AGENTS.md",
+      "Run npm run index:code && npm run build && npm test"
+    ]
+  }
+}

@@ -56,7 +56,12 @@ import {
   classifyZombieObstacleAtPoint,
   computeStairwellSlabLayout,
   computeEntitySupportedFloorY,
-  selectZombieVerticalWaypoint
+  selectZombieVerticalWaypoint,
+  computePitchedRoofStepColliders,
+  createLootRespawnManager,
+  applyAuthoritativePvpDamage,
+  generateArenaLayout,
+  selectBestArenaSpawn
 } from '../public/js/tactical-logic.js';
 
 test('team-only map visibility hides players without team or on different teams', () => {
@@ -1136,3 +1141,105 @@ test('Zombies climb multi-story stairs smoothly without clipping ceilings and ro
   const wpSameFloor = selectZombieVerticalWaypoint({ x: -1.0, y: 3.40, z: -2.5 }, targetUp, stairways);
   assert.equal(wpSameFloor, null, 'Same-floor pursuit must fall back to regular 2D navigation');
 });
+
+test('Pitched roof step colliders support players across eaves, mid-slope, and ridge without falling inside', () => {
+  const boxes = computePitchedRoofStepColliders({ w: 11.4, d: 10.0, topY: 3.55, pitch: 0.42, steps: 6 });
+  assert.ok(boxes.length === 1 + 6 * 2, 'Should include attic safety slab + 6 stepped strips per slope');
+  const colliders = boxes.map((b) => ({
+    active: true,
+    minX: b.x - b.w * 0.5,
+    maxX: b.x + b.w * 0.5,
+    minY: b.y - b.h * 0.5,
+    maxY: b.y + b.h * 0.5,
+    minZ: b.z - b.d * 0.5,
+    maxZ: b.z + b.d * 0.5
+  }));
+
+  // Walk from left eave (x=-5.6) up to ridge (x=0) and down to right eave (x=+5.6)
+  let y = 3.70;
+  let peakY = y;
+  for (let x = -5.6; x <= 5.61; x += 0.65) {
+    y = computeEntitySupportedFloorY({ curY: y, terrainY: 0, colliders, x, z: 0, radius: 0.3, stepH: 0.62 });
+    assert.ok(y >= 3.55, `Player at x=${x.toFixed(2)} fell through roof! (y=${y.toFixed(2)})`);
+    if (y > peakY) peakY = y;
+  }
+  assert.ok(peakY > 5.5, `Expected pitched roof ridge support > 5.5m, got ${peakY.toFixed(2)}`);
+});
+
+test('Loot respawn manager tracks taken anchors, enforces cooldown, avoids player overlap, and respawns cleanly', () => {
+  const mgr = createLootRespawnManager({ defaultRespawnMs: 60000, arenaRespawnMs: 20000 });
+  mgr.registerAnchor({ anchorId: 'a1', uid: 'loot-1', x: 10, y: 0, z: 10, category: 'weapon', respawnMs: 20000 });
+  mgr.registerAnchor({ anchorId: 'a2', uid: 'loot-2', x: -10, y: 0, z: -10, category: 'ammo', respawnMs: 20000 });
+
+  assert.equal(mgr.markTaken('loot-1', 1000), true);
+  assert.equal(mgr.markTaken('unknown-uid', 1000), false);
+  assert.deepEqual(mgr.getStats(), { total: 2, active: 1, pending: 1, defaultRespawnMs: 60000, arenaRespawnMs: 20000 });
+
+  // Too early (15s elapsed < 20s)
+  assert.equal(mgr.collectDueRespawns(16000, []).length, 0);
+
+  // Ready at 21s, but blocked if player is standing right on the pad
+  const blocked = mgr.collectDueRespawns(21500, [{ x: 10.5, y: 0, z: 10.2 }], 4.0);
+  assert.equal(blocked.length, 0, 'Should defer respawn while player stands right on the pad');
+
+  // Ready when player moves away
+  const due = mgr.collectDueRespawns(21500, [{ x: 25, y: 0, z: 25 }], 4.0);
+  assert.equal(due.length, 1);
+  assert.equal(due[0].anchorId, 'a1');
+
+  // Camping override after 1.6x cooldown so nobody can lock loot forever
+  const overrideDue = mgr.collectDueRespawns(1000 + 33000, [{ x: 10, y: 0, z: 10 }], 4.0);
+  assert.equal(overrideDue.length, 1);
+
+  assert.equal(mgr.markRespawned('a1', 'resp-1'), true);
+  assert.equal(mgr.collectDueRespawns(50000, []).length, 0);
+  assert.equal(mgr.markTaken('resp-1', 51000), true, 'Respawned UID must remain tracked for future cycles');
+});
+
+test('Authoritative Host PvP damage kills Alt-Tabbed/backgrounded targets immediately and stays idempotent', () => {
+  const target = { hp: 200, maxHp: 200, dead: false, deathStyle: null };
+  const hit1 = applyAuthoritativePvpDamage(target, 90, { deathStyle: 'backfall' });
+  assert.equal(hit1.applied, true);
+  assert.equal(hit1.hp, 110);
+  assert.equal(hit1.dead, false);
+  assert.equal(hit1.justDied, false);
+
+  target.hp = hit1.hp;
+  const hit2 = applyAuthoritativePvpDamage(target, 140, { deathStyle: 'headshot_snap' });
+  assert.equal(hit2.applied, true);
+  assert.equal(hit2.hp, 0);
+  assert.equal(hit2.dead, true);
+  assert.equal(hit2.justDied, true);
+  assert.equal(hit2.deathStyle, 'headshot_snap');
+
+  // Further hits on already dead target do not re-trigger death
+  target.hp = hit2.hp;
+  target.dead = hit2.dead;
+  target.deathStyle = hit2.deathStyle;
+  const hit3 = applyAuthoritativePvpDamage(target, 50, { deathStyle: 'crumple' });
+  assert.equal(hit3.applied, false);
+  assert.equal(hit3.justDied, false);
+  assert.equal(hit3.dead, true);
+});
+
+test('Arena PvP layout is compact, fully interconnected across two levels, and spawn selector avoids enemies', () => {
+  const arena = generateArenaLayout(7777);
+  assert.equal(arena.sizeM, 104);
+  assert.ok(arena.ramps.length >= 8, 'Arena must have 4 central ramps + 4 corner compound ramps');
+  assert.ok(arena.bridges.length >= 8, 'Arena must have 4 perimeter skybridges + 4 central spoke bridges');
+  assert.ok(arena.spawnPoints.length >= 8, 'Arena must have at least 8 spawn points');
+  assert.ok(arena.lootPads.length >= 24, 'Arena must have at least 24 loot pads');
+
+  // Verify every compound roof & central deck is flagged solid roof and within bounds
+  const roofs = arena.structures.filter((s) => s.roof);
+  assert.equal(roofs.length, 5, 'Should have 1 central deck + 4 corner compound roofs');
+  for (const sp of arena.spawnPoints) {
+    assert.ok(Math.abs(sp.x) < arena.half - 2 && Math.abs(sp.z) < arena.half - 2, `Spawn ${sp.id} must be inside walls`);
+  }
+
+  // Smart spawn selection picks spawn furthest from enemies
+  const chosen = selectBestArenaSpawn(arena.spawnPoints, [{ x: -42, z: -42 }, { x: 0, z: -44 }]);
+  assert.ok(chosen, 'Must select a valid spawn');
+  assert.ok(chosen.z > 20, `Expected southern spawn away from northern enemies, got ${chosen.id} (${chosen.x}, ${chosen.z})`);
+});
+

@@ -1,0 +1,2354 @@
+{
+  "schemaVersion": "1.0.0",
+  "generatedBy": "tools/index-modules.mjs",
+  "purpose": "Zero-waste symbol and section lookup map for Lead and Subagents (read this BEFORE opening large files)",
+  "summary": {
+    "fileCount": 21,
+    "totalLines": 41438,
+    "totalKb": 1828.1,
+    "modularLogicFiles": 6,
+    "dataCatalogFiles": 2,
+    "systemFiles": 1
+  },
+  "files": [
+    {
+      "path": "server.mjs",
+      "lines": 1212,
+      "sizeKb": 44.8,
+      "owner": "multiplayer-sync",
+      "budgetStatus": "OK",
+      "exports": [
+        {
+          "name": "timingSafeTokenEqual",
+          "line": 44
+        },
+        {
+          "name": "isLocalhostRequest",
+          "line": 52
+        },
+        {
+          "name": "createWorldsCache",
+          "line": 66
+        },
+        {
+          "name": "normalizeOsmText",
+          "line": 181
+        },
+        {
+          "name": "classifyOsmPrefab",
+          "line": 188
+        }
+      ]
+    },
+    {
+      "path": "api/servers.js",
+      "lines": 126,
+      "sizeKb": 4.5,
+      "owner": "multiplayer-sync",
+      "budgetStatus": "OK"
+    },
+    {
+      "path": "public/index.html",
+      "lines": 1303,
+      "sizeKb": 80.8,
+      "owner": "ui-hud-ux",
+      "budgetStatus": "OK"
+    },
+    {
+      "path": "public/css/knox-hud.css",
+      "lines": 716,
+      "sizeKb": 44.1,
+      "owner": "ui-hud-ux",
+      "budgetStatus": "OK"
+    },
+    {
+      "path": "public/knox-persistence.js",
+      "lines": 1292,
+      "sizeKb": 64.7,
+      "owner": "multiplayer-sync",
+      "budgetStatus": "OK"
+    },
+    {
+      "path": "public/js/tactical-logic.js",
+      "lines": 11,
+      "sizeKb": 0.5,
+      "owner": "lead-orchestrator (barrel only)",
+      "budgetStatus": "OK",
+      "exports": [
+        {
+          "reexport": "./logic/vehicles-audio.js",
+          "line": 5
+        },
+        {
+          "reexport": "./logic/world-chunks.js",
+          "line": 6
+        },
+        {
+          "reexport": "./logic/zombie-ai.js",
+          "line": 7
+        },
+        {
+          "reexport": "./logic/combat-ballistics.js",
+          "line": 8
+        },
+        {
+          "reexport": "./logic/multiplayer-authority.js",
+          "line": 9
+        },
+        {
+          "reexport": "./logic/arena-mode.js",
+          "line": 10
+        }
+      ]
+    },
+    {
+      "path": "public/js/asset-library.js",
+      "lines": 1408,
+      "sizeKb": 56.9,
+      "owner": "renderer-perf",
+      "budgetStatus": "OK",
+      "exports": [
+        {
+          "name": "getAssetVersion",
+          "line": 32
+        },
+        {
+          "name": "normalizeClipTracks",
+          "line": 49
+        },
+        {
+          "name": "AssetLibrary",
+          "line": 1085
+        },
+        {
+          "name": "assetLibrary",
+          "line": 1407
+        }
+      ]
+    },
+    {
+      "path": "public/js/game-main.js",
+      "lines": 27120,
+      "sizeKb": 1199.5,
+      "owner": "lead-orchestrator (shared runtime — extract before adding >80 lines)",
+      "budgetStatus": "PROGRESSIVE_EXTRACTION_TARGET",
+      "sections": [
+        {
+          "title": "0. FASE 0 — ARQUITETURA BASE (CONFIG, BALANCE, ZOMBIE_TYPES, PRNG, EVENTBUS, SETTINGS)",
+          "line": 191
+        },
+        {
+          "title": "1. SISTEMA DE ÁUDIO 3D ESPACIAL COMPLETO (HRTF Direcional: Tiros, Carros, Motos, Zumbis e Mundo)",
+          "line": 364
+        },
+        {
+          "title": "2. TEXTURAS PROCEDURAIS & MATERIAIS GLOBAIS",
+          "line": 376
+        },
+        {
+          "title": "3. CENA THREE.JS WEBGPU PURO & RIG DE ARMAS EM 1ª PESSOA (COM MIRAS REAIS!)",
+          "line": 694
+        },
+        {
+          "title": "PRESETS GRÁFICOS (BAIXO / MÉDIO / ALTO / ULTRA) + RESOLUÇÃO DINÂMICA + SOMBRA CONTROLADA",
+          "line": 809
+        },
+        {
+          "title": "4. PERSONAGEM OMNI COM JUNTA DE TORNOZELO + SOLVER IK 2-OSSOS (ZERO PERNA NO CHÃO!)",
+          "line": 1291
+        },
+        {
+          "title": "4.1 GERENCIADOR DEV DE ZUMBIS",
+          "line": 1798
+        },
+        {
+          "title": "5. CATÁLOGO 3D DE ARMAS, MUNIÇÕES E ATTACHMENTS (/assets/3d/weapons/ — FORJA 3D)",
+          "line": 2008
+        },
+        {
+          "title": "5B. CARREGADOR PBR 3D (OBJ + MAPAS ALBEDO/NORMAL/ROUGHNESS/METALNESS + SOCKETS)",
+          "line": 2027
+        },
+        {
+          "title": "6. INSTÂNCIAS DE MODELOS DO JOGADOR LOCAL (OMNI 3P + VIEWMODEL 1P)",
+          "line": 3128
+        },
+        {
+          "title": "7. INVENTÁRIO DAYZ DO JOGADOR (NASCE SÓ COM FACA TÁTICA K-BAR + BANDAGEM!)",
+          "line": 3156
+        },
+        {
+          "title": "8. MUNDO PROCEDURAL + LOOT ESPALHADO + VEÍCULOS DIRIGÍVEIS & EXPLOSIVOS",
+          "line": 3314
+        },
+        {
+          "title": "MOTOCICLETA 3D COMPOSTA (12+ PEÇAS: CHASSI TUBULAR, TANQUE, MOTOR, ESCAPAMENTO, GARFO DIANTEIRO ",
+          "line": 4285
+        },
+        {
+          "title": "CARRO 4 LUGARES COM INTERIOR VISÍVEL E VIDROS TRANSPARENTES ===",
+          "line": 4405
+        },
+        {
+          "title": "HELPER ARQUITETÔNICO: FAIXA DE JANELAS ENVIDRAÇADAS COM CAIXILHOS (SEM \"BURACOS\")",
+          "line": 4690
+        },
+        {
+          "title": "CASAS RESIDENCIAIS — 4 VARIANTES ARQUITETÔNICAS COESAS E 100% EXPLORÁVEIS",
+          "line": 4726
+        },
+        {
+          "title": "TÉRREO SÓLIDO ===",
+          "line": 4939
+        },
+        {
+          "title": "2º ANDAR EXPLORÁVEL + ESCADA INTERNA + SACADA ===",
+          "line": 4965
+        },
+        {
+          "title": "COBERTURA / TELHADO COESO POR VARIANTE (COM OITÃO FECHADO — ZERO TETO FLUTUANDO!) ===",
+          "line": 5013
+        },
+        {
+          "title": "PLACAS 3D DE FACHADA (HOSPITAIS, FARMÁCIAS, SHOPPINGS, DELEGACIAS, POSTOS!)",
+          "line": 5102
+        },
+        {
+          "title": "HOSPITAIS — 3 VARIANTES (GERAL C/ HELIPONTO, UPA MODERNA, CENTRO MÉDICO 3P)",
+          "line": 5174
+        },
+        {
+          "title": "FARMÁCIAS & DROGARIAS — 2 VARIANTES CLARAMENTE DISTINTAS DE HOSPITAIS!",
+          "line": 5375
+        },
+        {
+          "title": "PRÉDIOS URBANOS — 4 VARIANTES ARQUITETÔNICAS COESAS (2 A 5 ANDARES)",
+          "line": 5485
+        },
+        {
+          "title": "POSTOS DE COMBUSTÍVEL — 3 VARIANTES COMPLETAS (COBERTURA, BOMBAS, LOJA, TOTEM!)",
+          "line": 5653
+        },
+        {
+          "title": "SHOPPING CENTER — 2 VARIANTES GRANDIOSAS (ÁTRIO 2 ANDARES + CÚPULA + LOJAS!)",
+          "line": 5776
+        },
+        {
+          "title": "DELEGACIA DE POLÍCIA — 2 VARIANTES (CÍVICA CLÁSSICA & BATALHÃO TÁTICO!)",
+          "line": 5920
+        },
+        {
+          "title": "SUPERMERCADOS — 2 VARIANTES (HIPERMERCADO AZUL/AMARELO & MERCADO VERMELHO/VERDE)",
+          "line": 6065
+        },
+        {
+          "title": "PRÉDIO PÚBLICO — 2 VARIANTES (NEOCLÁSSICO C/ COLUNATA & ADMINISTRAÇÃO MODERNA)",
+          "line": 6172
+        },
+        {
+          "title": "BANCOS — 2 VARIANTES (AGÊNCIA MODERNA VIDRO/AÇO & CLÁSSICO PEDRA/BRONZE)",
+          "line": 6317
+        },
+        {
+          "title": "ESTACIONAMENTO — 2 VARIANTES (PÁTIO ABERTO C/ GUARITA & COBERTURA METÁLICA)",
+          "line": 6451
+        },
+        {
+          "title": "PARQUE URBANO / PRAÇA — TRILHAS DE PEDRA, FONTE CENTRAL, BANCOS E PERGOLADO!",
+          "line": 6559
+        },
+        {
+          "title": "CEMITÉRIO — MUROS DE PEDRA, PORTÃO DE FERRO, CAPELA, LÁPIDES E CIPRESTES!",
+          "line": 6659
+        },
+        {
+          "title": "IGREJAS — 2 VARIANTES (MATRIZ CLÁSSICA C/ TORRE SINEIRA & TEMPLO MODERNO)",
+          "line": 6772
+        },
+        {
+          "title": "COMÉRCIOS LOCAIS (MERCADOS, PADARIAS, LOJAS) — 3 VARIANTES + REDIRECIONAMENTO",
+          "line": 6917
+        },
+        {
+          "title": "SISTEMA DE STREAMING DE CENÁRIO, FRUSTUM CULLING, 4-TIER LOD & ÍNDICE ESPACIAL DE RAYCAST",
+          "line": 7109
+        },
+        {
+          "title": "SISTEMA DE POSTES DE ILUMINAÇÃO PÚBLICA (OTIMIZADO: ZERO RECOMPILAÇÃO WEBGL + ZERO OVERDRAW NOTU",
+          "line": 7817
+        },
+        {
+          "title": "SKYBOX ATMOSFÉRICO REALISTA (GLSL RAYLEIGH/MIE + NUVENS FBM + LUA/ESTRELAS)",
+          "line": 8188
+        },
+        {
+          "title": "FASE 2 — GERENCIADOR DE MUNDO VIRTUAL DETERMINÍSTICO POR CHUNKS (4x4 / 8x8 / 16x16 km)",
+          "line": 8619
+        },
+        {
+          "title": "8B. GERADOR PROCEDURAL DE MUNDO REAL (OPENSTREETMAP + GOOGLE MAPS 3D)",
+          "line": 9691
+        },
+        {
+          "title": "MODO OPENSTREETMAP (100% GRATUITO — OVERPASS + OPEN-METEO SRTM 30M) ===",
+          "line": 10100
+        },
+        {
+          "title": "MODO GOOGLE MAPS (ELEVATION + ROUTES + PLACES + ENRIQUECIMENTO VETORIAL) ===",
+          "line": 10153
+        },
+        {
+          "title": "9. JOGADOR LOCAL, MOVIMENTAÇÃO FLUÍDA + IK 2-OSSOS + MIRAS 1ª E 3ª PESSOA",
+          "line": 12080
+        },
+        {
+          "title": "ANIMAÇÃO DE MORTE CONTEXTUAL (6 ESTILOS: Frontal, Costas, Lateral, Explosão, Headshot, Crítico) ",
+          "line": 12717
+        },
+        {
+          "title": "ANIMAÇÃO 3D COMPLETA DE PULAR JANELA (APOIA MÃOS NO PARAPEITO, RECOLHE PERNAS E SALTA!) ===",
+          "line": 12836
+        },
+        {
+          "title": "ANIMAÇÃO 3D DENTRO DO VEÍCULO (CARRO SENTADO/JANELA OU MOTO PILOTO/GARUPA!) ===",
+          "line": 12875
+        },
+        {
+          "title": "ANIMAÇÃO 3D DEITADO (PRONE — RASTEJO + APOIO DE MIRA) ===",
+          "line": 13007
+        },
+        {
+          "title": "MODO NOCLIP (DEV [F1] — Voo livre 3D atravessando paredes e relevo!) ===",
+          "line": 13420
+        },
+        {
+          "title": "10. CÂMERA HÍBRIDA (3ª PESSOA OTS + 1ª PESSOA MIRAS REAIS + CÂMERA DE CARRO!)",
+          "line": 13764
+        },
+        {
+          "title": "11. COMBATE (FACA + TIROS + ATTACHMENTS + DANO EM VEÍCULOS E PVP ONLINE)",
+          "line": 14390
+        },
+        {
+          "title": "FASE 2 (ATUALIZAÇÃO 7): HITBOXES EM CÁPSULAS PRESAS AOS OSSOS + DEBUG 3D NO F1 ===",
+          "line": 14861
+        },
+        {
+          "title": "ARMAS DE PROJÉTIL EXPLOSIVO (RL-84 FOGUETE 84MM & GRANADA M67-G) ===",
+          "line": 15571
+        },
+        {
+          "title": "12. FÍSICA DE VEÍCULOS DIRIGÍVEIS, ATROPELAMENTO, FOGO E EXPLOSÃO!",
+          "line": 16099
+        },
+        {
+          "title": "ALINHAMENTO EXATO DOS PNEUS NA SUPERFÍCIE (2 RODAS NA MOTO, 4 NO CARRO — ZERO FLUTUAÇÃO!) ===",
+          "line": 16787
+        },
+        {
+          "title": "13. LOOT, ATTACHMENTS E INVENTÁRIO DE 3 COLUNAS [TAB / B]",
+          "line": 16855
+        },
+        {
+          "title": "14. MULTIPLAYER ONLINE (NODE + WEBRTC PEERJS) & SISTEMA DE TIME [P]",
+          "line": 17560
+        },
+        {
+          "title": "15. IA DOS ZUMBIS, DANO AO JOGADOR, INTERAÇÕES [E] E LOOP PRINCIPAL",
+          "line": 21024
+        },
+        {
+          "title": "ANIMAÇÃO DE MORTE COMPLETA DO ZUMBI (3 ESTILOS ARTICULADOS + RECUO DE IMPACTO + CLIP V2) ===",
+          "line": 21112
+        },
+        {
+          "title": "ANIMAÇÃO ARTICULADA COMPLETA + HITBOXES PROPORCIONAIS (RASTEJANDO NO CHÃO OU DE PÉ) ===",
+          "line": 21576
+        },
+        {
+          "title": "15B. MINIMAPA TÁTICO (ÁREA SELECIONADA, ZOOM, NOME DAS RUAS E MARCADOR)",
+          "line": 22112
+        },
+        {
+          "title": "15C. MAPA COMPLETO INTERATIVO [M] — MARCADORES, ROTA GPS VEICULAR & TIME",
+          "line": 22612
+        },
+        {
+          "title": "16. EVENTOS DE TECLADO, MOUSE, MODAIS E ABAS DO MENU",
+          "line": 23522
+        },
+        {
+          "title": "FASE 2 — SELETOR INTERATIVO DE SPAWN NO MAPA (#spawn-modal) + PRÉ-CARREGAMENTO",
+          "line": 24079
+        },
+        {
+          "title": "CONTROLE DE HORA DO DIA & ATMOSFERA NO PAINEL DEV [F1] (OTIMIZADO E SINCRONIZADO PARA TODOS!) ==",
+          "line": 25232
+        },
+        {
+          "title": "FASE 1 — CONTROLADOR COMPLETO DO MENU DE CONFIGURAÇÕES (6 ABAS + PERSISTÊNCIA)",
+          "line": 25760
+        },
+        {
+          "title": "17. INICIALIZAÇÃO DO MUNDO & LOOP PRINCIPAL (MODELOS 100% PROCEDURAIS)",
+          "line": 26451
+        }
+      ],
+      "topLevelFunctions": [
+        {
+          "name": "setGlobalLoadingOverlay",
+          "line": 146
+        },
+        {
+          "name": "mulberry32",
+          "line": 198
+        },
+        {
+          "name": "hashInt32",
+          "line": 209
+        },
+        {
+          "name": "createChunkRng",
+          "line": 216
+        },
+        {
+          "name": "cloneSettingsObj",
+          "line": 246
+        },
+        {
+          "name": "deepMergeSettings",
+          "line": 250
+        },
+        {
+          "name": "loadKnoxSettings",
+          "line": 264
+        },
+        {
+          "name": "saveKnoxSettings",
+          "line": 299
+        },
+        {
+          "name": "getBind",
+          "line": 311
+        },
+        {
+          "name": "formatKeyCode",
+          "line": 315
+        },
+        {
+          "name": "formatDistanceUnit",
+          "line": 337
+        },
+        {
+          "name": "formatSpeedUnit",
+          "line": 346
+        },
+        {
+          "name": "normalizeAngle",
+          "line": 354
+        },
+        {
+          "name": "lerpAngle",
+          "line": 360
+        },
+        {
+          "name": "makeTex",
+          "line": 379
+        },
+        {
+          "name": "createWorldBoxGeo",
+          "line": 629
+        },
+        {
+          "name": "showRendererFatalBanner",
+          "line": 699
+        },
+        {
+          "name": "initKnoxRenderer",
+          "line": 752
+        },
+        {
+          "name": "invalidateGraphicsPresetCache",
+          "line": 828
+        },
+        {
+          "name": "getGraphicsPreset",
+          "line": 832
+        },
+        {
+          "name": "requestShadowUpdate",
+          "line": 852
+        },
+        {
+          "name": "getTargetTextureAnisotropy",
+          "line": 856
+        },
+        {
+          "name": "refreshRendererPixelRatio",
+          "line": 872
+        },
+        {
+          "name": "applyGraphicsSubSettings",
+          "line": 887
+        },
+        {
+          "name": "applyGraphicsQuality",
+          "line": 977
+        },
+        {
+          "name": "setDynamicResEnabled",
+          "line": 1003
+        },
+        {
+          "name": "updateShadowScheduler",
+          "line": 1021
+        },
+        {
+          "name": "resetWebGPUWarmupGrace",
+          "line": 1055
+        },
+        {
+          "name": "warmupWebGPUPipelines",
+          "line": 1062
+        },
+        {
+          "name": "updateDynamicResolution",
+          "line": 1092
+        },
+        {
+          "name": "applyDrawDistance",
+          "line": 1138
+        },
+        {
+          "name": "aimFpArmToShoulder",
+          "line": 1220
+        },
+        {
+          "name": "updateFpArmsAppearance",
+          "line": 1226
+        },
+        {
+          "name": "updateFpArmsPose",
+          "line": 1233
+        },
+        {
+          "name": "buildOmniCharacter",
+          "line": 1323
+        },
+        {
+          "name": "setLegacyRigVisualsVisible",
+          "line": 1553
+        },
+        {
+          "name": "_getArmorMat",
+          "line": 1564
+        },
+        {
+          "name": "buildArmorVisualMesh",
+          "line": 1574
+        },
+        {
+          "name": "disposeArmorVisualMesh",
+          "line": 1683
+        },
+        {
+          "name": "syncCharacterArmorVisuals",
+          "line": 1693
+        },
+        {
+          "name": "attachV2CharacterRig",
+          "line": 1743
+        },
+        {
+          "name": "hashZombieIdToSeed",
+          "line": 1801
+        },
+        {
+          "name": "updateZombieKillHUD",
+          "line": 1811
+        },
+        {
+          "name": "spawnZombieFromSpec",
+          "line": 1819
+        },
+        {
+          "name": "clearAllZombies",
+          "line": 1851
+        },
+        {
+          "name": "spawnZombiesNearPlayer",
+          "line": 1868
+        },
+        {
+          "name": "rebuildDebug3DVisuals",
+          "line": 1907
+        },
+        {
+          "name": "safeRequestPointerLock",
+          "line": 1949
+        },
+        {
+          "name": "toggleDevPanel",
+          "line": 1957
+        },
+        {
+          "name": "solveLegIK",
+          "line": 1980
+        },
+        {
+          "name": "getDefaultSightLabel",
+          "line": 2017
+        },
+        {
+          "name": "getWeaponHudIconUrl",
+          "line": 2022
+        },
+        {
+          "name": "getWeaponPbrMaterial",
+          "line": 2053
+        },
+        {
+          "name": "convertSolidBoxToOpenFrame",
+          "line": 2100
+        },
+        {
+          "name": "classifyWeaponSubmesh",
+          "line": 2131
+        },
+        {
+          "name": "createScopeApertureMaterial",
+          "line": 2217
+        },
+        {
+          "name": "openModelScope",
+          "line": 2251
+        },
+        {
+          "name": "loadWeaponTemplate",
+          "line": 2268
+        },
+        {
+          "name": "hydrateWeaponAssembly",
+          "line": 2630
+        },
+        {
+          "name": "buildWeaponAssembly",
+          "line": 2820
+        },
+        {
+          "name": "rebuildAttachmentVisuals",
+          "line": 2896
+        },
+        {
+          "name": "scheduleStaggeredWeaponPreload",
+          "line": 3109
+        },
+        {
+          "name": "createArmorPiece",
+          "line": 3173
+        },
+        {
+          "name": "equipLocalArmor",
+          "line": 3187
+        },
+        {
+          "name": "unequipArmorSlotToBag",
+          "line": 3224
+        },
+        {
+          "name": "dropArmorSlotOnGround",
+          "line": 3248
+        },
+        {
+          "name": "applyLocalArmorDegradation",
+          "line": 3269
+        },
+        {
+          "name": "resetDayZLoadout",
+          "line": 3288
+        },
+        {
+          "name": "getEffectiveMagSize",
+          "line": 3306
+        },
+        {
+          "name": "registerCollider",
+          "line": 3325
+        },
+        {
+          "name": "queryColliders",
+          "line": 3348
+        },
+        {
+          "name": "unregisterCollider",
+          "line": 3372
+        },
+        {
+          "name": "clearColliderGrid",
+          "line": 3395
+        },
+        {
+          "name": "sampleHeightGridRaw",
+          "line": 3439
+        },
+        {
+          "name": "getTerrainHeight",
+          "line": 3456
+        },
+        {
+          "name": "getSurfaceInfo",
+          "line": 3482
+        },
+        {
+          "name": "getSurfaceHeight",
+          "line": 3601
+        },
+        {
+          "name": "computeWorldHash",
+          "line": 3606
+        },
+        {
+          "name": "rollCategoryLootEntry",
+          "line": 3657
+        },
+        {
+          "name": "updateLootRespawnLoop",
+          "line": 3697
+        },
+        {
+          "name": "addPerimeterFloorTrim",
+          "line": 3754
+        },
+        {
+          "name": "addStairwellFloorSlabs",
+          "line": 3763
+        },
+        {
+          "name": "registerBuildingStairway",
+          "line": 3778
+        },
+        {
+          "name": "getZombieFloorHeight",
+          "line": 3792
+        },
+        {
+          "name": "stepZombieVerticalPos",
+          "line": 3807
+        },
+        {
+          "name": "regD",
+          "line": 3833
+        },
+        {
+          "name": "buildZombieEntity",
+          "line": 3864
+        },
+        {
+          "name": "attachZombieV2Rig",
+          "line": 3989
+        },
+        {
+          "name": "drainZombieV2Queue",
+          "line": 4031
+        },
+        {
+          "name": "getSharedLootRingMat",
+          "line": 4061
+        },
+        {
+          "name": "getSharedLootStdMat",
+          "line": 4070
+        },
+        {
+          "name": "spawnLootObject",
+          "line": 4082
+        },
+        {
+          "name": "ensureVehicleHeadlightPool",
+          "line": 4172
+        },
+        {
+          "name": "updateVehicleHeadlightPool",
+          "line": 4188
+        },
+        {
+          "name": "getVehicleSeatWorldPose",
+          "line": 4219
+        },
+        {
+          "name": "buildDrivableVehicle",
+          "line": 4247
+        },
+        {
+          "name": "updateVehicleCollider",
+          "line": 4567
+        },
+        {
+          "name": "resolveBuildingYaw",
+          "line": 4579
+        },
+        {
+          "name": "localOBB",
+          "line": 4585
+        },
+        {
+          "name": "localPointYaw",
+          "line": 4602
+        },
+        {
+          "name": "localAABB",
+          "line": 4607
+        },
+        {
+          "name": "localPointToWorld",
+          "line": 4611
+        },
+        {
+          "name": "pointInColliderXZ",
+          "line": 4615
+        },
+        {
+          "name": "addWorldBox",
+          "line": 4624
+        },
+        {
+          "name": "rollRandomLootEntry",
+          "line": 4634
+        },
+        {
+          "name": "addFramedWindowBand",
+          "line": 4694
+        },
+        {
+          "name": "buildHouse",
+          "line": 4731
+        },
+        {
+          "name": "createFacadeSignMesh",
+          "line": 5105
+        },
+        {
+          "name": "buildHospital",
+          "line": 5177
+        },
+        {
+          "name": "buildPharmacy",
+          "line": 5379
+        },
+        {
+          "name": "buildUrbanBuilding",
+          "line": 5490
+        },
+        {
+          "name": "buildGasStation",
+          "line": 5656
+        },
+        {
+          "name": "buildShoppingMall",
+          "line": 5779
+        },
+        {
+          "name": "buildPoliceStation",
+          "line": 5924
+        },
+        {
+          "name": "buildSupermarket",
+          "line": 6069
+        },
+        {
+          "name": "buildPublicBuilding",
+          "line": 6176
+        },
+        {
+          "name": "buildBank",
+          "line": 6321
+        },
+        {
+          "name": "buildParkingLot",
+          "line": 6455
+        },
+        {
+          "name": "buildParkPlaza",
+          "line": 6562
+        },
+        {
+          "name": "buildCemetery",
+          "line": 6662
+        },
+        {
+          "name": "buildChurch",
+          "line": 6776
+        },
+        {
+          "name": "buildCommercialBuilding",
+          "line": 6920
+        },
+        {
+          "name": "clearInstancedTrees",
+          "line": 7048
+        },
+        {
+          "name": "buildInstancedTrees",
+          "line": 7054
+        },
+        {
+          "name": "buildTree",
+          "line": 7098
+        },
+        {
+          "name": "clearRaycastIndex",
+          "line": 7139
+        },
+        {
+          "name": "getLambertMaterialForLOD",
+          "line": 7154
+        },
+        {
+          "name": "prepareGeometryForMerge",
+          "line": 7171
+        },
+        {
+          "name": "mergeStaticContainerMeshes",
+          "line": 7191
+        },
+        {
+          "name": "finalizeWorldOptimization",
+          "line": 7315
+        },
+        {
+          "name": "rebuildRaycastSpatialIndex",
+          "line": 7380
+        },
+        {
+          "name": "getNearbyCamMeshes",
+          "line": 7432
+        },
+        {
+          "name": "rebuildVisibleShootableCache",
+          "line": 7469
+        },
+        {
+          "name": "updateSceneStreamingAndLOD",
+          "line": 7526
+        },
+        {
+          "name": "ensureStreetlightPool",
+          "line": 7836
+        },
+        {
+          "name": "clearStreetLamps",
+          "line": 7848
+        },
+        {
+          "name": "updateStreetlightsForSky",
+          "line": 7861
+        },
+        {
+          "name": "buildStreetLampsInstanced",
+          "line": 7896
+        },
+        {
+          "name": "updateStreetlightPool",
+          "line": 7999
+        },
+        {
+          "name": "_collectSharedAssetSets",
+          "line": 8079
+        },
+        {
+          "name": "disposeDetachedObject3D",
+          "line": 8100
+        },
+        {
+          "name": "clearMap",
+          "line": 8129
+        },
+        {
+          "name": "createRealisticSkyShaderMaterial",
+          "line": 8196
+        },
+        {
+          "name": "ensureSkyDomeMesh",
+          "line": 8397
+        },
+        {
+          "name": "formatClockFromHours",
+          "line": 8416
+        },
+        {
+          "name": "getPeriodNameFromHours",
+          "line": 8428
+        },
+        {
+          "name": "syncDevTimeUI",
+          "line": 8441
+        },
+        {
+          "name": "setTimeOfDay",
+          "line": 8455
+        },
+        {
+          "name": "applySkyPreset",
+          "line": 8570
+        },
+        {
+          "name": "getOrCreateChunkDiff",
+          "line": 8681
+        },
+        {
+          "name": "recordChunkDiff",
+          "line": 8695
+        },
+        {
+          "name": "exportChunkDiffsCompact",
+          "line": 8711
+        },
+        {
+          "name": "importChunkDiffsCompact",
+          "line": 8725
+        },
+        {
+          "name": "syncProceduralMinimapFromChunks",
+          "line": 8737
+        },
+        {
+          "name": "clipSegmentToBox2D",
+          "line": 8773
+        },
+        {
+          "name": "normalizeChunkRoadSegment",
+          "line": 8801
+        },
+        {
+          "name": "addChunkRoadStrip",
+          "line": 8867
+        },
+        {
+          "name": "buildChunkPrefabBySpec",
+          "line": 8918
+        },
+        {
+          "name": "loadChunk",
+          "line": 8938
+        },
+        {
+          "name": "unloadChunk",
+          "line": 9235
+        },
+        {
+          "name": "enqueueChunkRingAround",
+          "line": 9326
+        },
+        {
+          "name": "updateChunkStreaming",
+          "line": 9364
+        },
+        {
+          "name": "updateChunkWorldLobbyUI",
+          "line": 9402
+        },
+        {
+          "name": "updateArenaWorldLobbyUI",
+          "line": 9421
+        },
+        {
+          "name": "generateArenaMap",
+          "line": 9433
+        },
+        {
+          "name": "generateProceduralMap",
+          "line": 9601
+        },
+        {
+          "name": "checkAndDispatchQuotaError",
+          "line": 9726
+        },
+        {
+          "name": "getAreaHalfMeters",
+          "line": 9742
+        },
+        {
+          "name": "getLatLngBoundsForSquare",
+          "line": 9746
+        },
+        {
+          "name": "latLngToLocalXZ",
+          "line": 9754
+        },
+        {
+          "name": "ensureGoogleMapsSDK",
+          "line": 9762
+        },
+        {
+          "name": "updateGmapsSelectionUI",
+          "line": 9805
+        },
+        {
+          "name": "setGmapsProgress",
+          "line": 9845
+        },
+        {
+          "name": "syncMapProviderButtonsUI",
+          "line": 9854
+        },
+        {
+          "name": "initOpenStreetMapPicker",
+          "line": 9888
+        },
+        {
+          "name": "initGoogleMapsPicker",
+          "line": 9939
+        },
+        {
+          "name": "setMapProvider",
+          "line": 10038
+        },
+        {
+          "name": "openGoogleMapsPickerModal",
+          "line": 10051
+        },
+        {
+          "name": "normalizeElevationsToHeights",
+          "line": 10068
+        },
+        {
+          "name": "makeFallbackElevation",
+          "line": 10086
+        },
+        {
+          "name": "fetchRealWorldAreaData",
+          "line": 10096
+        },
+        {
+          "name": "pointToSegmentDistSq",
+          "line": 10355
+        },
+        {
+          "name": "pointInPoly2D",
+          "line": 10367
+        },
+        {
+          "name": "isPointInAnyGreenArea",
+          "line": 10379
+        },
+        {
+          "name": "segmentIntersect2D",
+          "line": 10394
+        },
+        {
+          "name": "detectRoadIntersections",
+          "line": 10409
+        },
+        {
+          "name": "compileRealWorldBlueprint",
+          "line": 10586
+        },
+        {
+          "name": "buildTerrainHeightfieldAndChunks",
+          "line": 11076
+        },
+        {
+          "name": "buildRealWorldRoadsAndIntersections",
+          "line": 11243
+        },
+        {
+          "name": "buildGreenAreaGrassInstanced",
+          "line": 11818
+        },
+        {
+          "name": "buildWorldFromBlueprint",
+          "line": 11878
+        },
+        {
+          "name": "generateRealWorldMap",
+          "line": 12075
+        },
+        {
+          "name": "loadSavedSurvivorNick",
+          "line": 12101
+        },
+        {
+          "name": "saveSurvivorNick",
+          "line": 12119
+        },
+        {
+          "name": "isPassengerCanShoot",
+          "line": 12200
+        },
+        {
+          "name": "getActiveWeaponObj",
+          "line": 12233
+        },
+        {
+          "name": "syncPlayerFlashlight",
+          "line": 12237
+        },
+        {
+          "name": "equipSlot",
+          "line": 12253
+        },
+        {
+          "name": "animateWeaponAssembly",
+          "line": 12293
+        },
+        {
+          "name": "respawnLocalSurvivor",
+          "line": 12439
+        },
+        {
+          "name": "resolveCircleWorldCollisions",
+          "line": 12475
+        },
+        {
+          "name": "updateV2CharacterAnimation",
+          "line": 12559
+        },
+        {
+          "name": "animateCharacterRig",
+          "line": 12698
+        },
+        {
+          "name": "updateLocalPlayer",
+          "line": 13313
+        },
+        {
+          "name": "isObjectActuallyVisible",
+          "line": 13793
+        },
+        {
+          "name": "setAllHouseRoofsVisible",
+          "line": 13802
+        },
+        {
+          "name": "getIndoorCeilingHeight",
+          "line": 13811
+        },
+        {
+          "name": "updateCameraAndWeaponViewmodel",
+          "line": 13854
+        },
+        {
+          "name": "getCachedFxMat",
+          "line": 14405
+        },
+        {
+          "name": "_makeFixedParticlePool",
+          "line": 14433
+        },
+        {
+          "name": "resetFxPools",
+          "line": 14462
+        },
+        {
+          "name": "spawnPooledParticle",
+          "line": 14480
+        },
+        {
+          "name": "showHitmarker",
+          "line": 14531
+        },
+        {
+          "name": "isIndoorsAt",
+          "line": 14539
+        },
+        {
+          "name": "getMuzzleWorldPos",
+          "line": 14546
+        },
+        {
+          "name": "getEjectionWorldPos",
+          "line": 14563
+        },
+        {
+          "name": "spawnBulletTracer",
+          "line": 14584
+        },
+        {
+          "name": "triggerExplosiveBlast",
+          "line": 14609
+        },
+        {
+          "name": "spawnExplosiveProjectile",
+          "line": 14741
+        },
+        {
+          "name": "spawnImpactFX",
+          "line": 14782
+        },
+        {
+          "name": "shatterWindowGlass",
+          "line": 14812
+        },
+        {
+          "name": "startReload",
+          "line": 14823
+        },
+        {
+          "name": "getHitboxDebugMat",
+          "line": 14899
+        },
+        {
+          "name": "updateHitboxDebugPanel",
+          "line": 14912
+        },
+        {
+          "name": "recordDebugShotTrace",
+          "line": 14940
+        },
+        {
+          "name": "extractProceduralBonePositions",
+          "line": 14991
+        },
+        {
+          "name": "getEntityHitboxCapsules",
+          "line": 15056
+        },
+        {
+          "name": "pointToSegmentDistSq3D",
+          "line": 15090
+        },
+        {
+          "name": "testSegmentAgainstEntities",
+          "line": 15106
+        },
+        {
+          "name": "updateHitboxDebugVisuals",
+          "line": 15166
+        },
+        {
+          "name": "isStructuralCoverMeshActive",
+          "line": 15237
+        },
+        {
+          "name": "collectShotTargetsAlongRay",
+          "line": 15247
+        },
+        {
+          "name": "measureObstacleThickness",
+          "line": 15323
+        },
+        {
+          "name": "collectCombatTargets",
+          "line": 15347
+        },
+        {
+          "name": "performAttack",
+          "line": 15373
+        },
+        {
+          "name": "damageZombie",
+          "line": 15928
+        },
+        {
+          "name": "applyPvPDamageToRemote",
+          "line": 15988
+        },
+        {
+          "name": "getVehicleOccupantCount",
+          "line": 16102
+        },
+        {
+          "name": "findSeatForEntry",
+          "line": 16109
+        },
+        {
+          "name": "enterVehicle",
+          "line": 16132
+        },
+        {
+          "name": "switchVehicleSeat",
+          "line": 16214
+        },
+        {
+          "name": "exitVehicle",
+          "line": 16258
+        },
+        {
+          "name": "damageVehicle",
+          "line": 16307
+        },
+        {
+          "name": "explodeVehicle",
+          "line": 16316
+        },
+        {
+          "name": "updateVehicleVisualHUD",
+          "line": 16370
+        },
+        {
+          "name": "updateVehicles",
+          "line": 16471
+        },
+        {
+          "name": "sendClientInventorySnapshotNow",
+          "line": 16859
+        },
+        {
+          "name": "scheduleClientInventorySync",
+          "line": 16906
+        },
+        {
+          "name": "persistLocalWorldDrop",
+          "line": 16912
+        },
+        {
+          "name": "pickupLootItem",
+          "line": 16923
+        },
+        {
+          "name": "attachItemToCurrentWeapon",
+          "line": 17011
+        },
+        {
+          "name": "detachFromCurrentWeapon",
+          "line": 17048
+        },
+        {
+          "name": "useConsumableFromBag",
+          "line": 17077
+        },
+        {
+          "name": "dropBagItemOnGround",
+          "line": 17104
+        },
+        {
+          "name": "dropAllLootOnDeath",
+          "line": 17123
+        },
+        {
+          "name": "renderDayZInventoryUI",
+          "line": 17185
+        },
+        {
+          "name": "escapeHtml",
+          "line": 17569
+        },
+        {
+          "name": "readCookieValue",
+          "line": 17577
+        },
+        {
+          "name": "writeCookieValue",
+          "line": 17590
+        },
+        {
+          "name": "readPersistentValue",
+          "line": 17601
+        },
+        {
+          "name": "writePersistentValue",
+          "line": 17616
+        },
+        {
+          "name": "removePersistentValue",
+          "line": 17622
+        },
+        {
+          "name": "getOrCreateStorageToken",
+          "line": 17627
+        },
+        {
+          "name": "isOwnerOfRoom",
+          "line": 17660
+        },
+        {
+          "name": "isCurrentRoomOwner",
+          "line": 17667
+        },
+        {
+          "name": "getOwnedServerRoomCode",
+          "line": 17671
+        },
+        {
+          "name": "saveOwnedServerMeta",
+          "line": 17677
+        },
+        {
+          "name": "loadOwnedServerMeta",
+          "line": 17711
+        },
+        {
+          "name": "clearOwnedServerMeta",
+          "line": 17727
+        },
+        {
+          "name": "getConnectedHostOrder",
+          "line": 17740
+        },
+        {
+          "name": "broadcastRoomMeta",
+          "line": 17750
+        },
+        {
+          "name": "syncServerControlButtonsUI",
+          "line": 17763
+        },
+        {
+          "name": "uploadHostWorldBlueprint",
+          "line": 17877
+        },
+        {
+          "name": "buildWorldWelcomePayload",
+          "line": 17908
+        },
+        {
+          "name": "sendBlueprintChunksOverPeer",
+          "line": 17974
+        },
+        {
+          "name": "syncHostWorldToNetwork",
+          "line": 17997
+        },
+        {
+          "name": "applyWorldStateOverlay",
+          "line": 18005
+        },
+        {
+          "name": "sendWorldValidatedAck",
+          "line": 18106
+        },
+        {
+          "name": "applyWorldSyncOnClient",
+          "line": 18120
+        },
+        {
+          "name": "getOrCreateRemotePlayer",
+          "line": 18198
+        },
+        {
+          "name": "removeRemotePlayer",
+          "line": 18272
+        },
+        {
+          "name": "getConnBufferedAmount",
+          "line": 18328
+        },
+        {
+          "name": "estimatePacketBytes",
+          "line": 18334
+        },
+        {
+          "name": "safeSendConn",
+          "line": 18342
+        },
+        {
+          "name": "netBroadcast",
+          "line": 18361
+        },
+        {
+          "name": "handleNetworkPacket",
+          "line": 18373
+        },
+        {
+          "name": "postServerHeartbeat",
+          "line": 19130
+        },
+        {
+          "name": "createPeerInstance",
+          "line": 19191
+        },
+        {
+          "name": "schedulePeerSignalingReconnect",
+          "line": 19195
+        },
+        {
+          "name": "applyWorldDiffSnapshot",
+          "line": 19208
+        },
+        {
+          "name": "selectPlayableCharacter",
+          "line": 19239
+        },
+        {
+          "name": "applyResumeOnPlayer",
+          "line": 19250
+        },
+        {
+          "name": "preloadChunksAndEnter",
+          "line": 19354
+        },
+        {
+          "name": "initHostPersistence",
+          "line": 19437
+        },
+        {
+          "name": "initClientPersistenceSession",
+          "line": 19721
+        },
+        {
+          "name": "attachHostPeerListeners",
+          "line": 19807
+        },
+        {
+          "name": "bindAsHostForRoom",
+          "line": 19855
+        },
+        {
+          "name": "createOnlineServer",
+          "line": 19935
+        },
+        {
+          "name": "restoreWorldFromStandbyMeta",
+          "line": 20008
+        },
+        {
+          "name": "startHostMigrationOrReconnect",
+          "line": 20029
+        },
+        {
+          "name": "joinOnlineServer",
+          "line": 20078
+        },
+        {
+          "name": "disconnectSession",
+          "line": 20238
+        },
+        {
+          "name": "leaveCurrentRoom",
+          "line": 20273
+        },
+        {
+          "name": "sendRemoteOwnerCloseToPeer",
+          "line": 20285
+        },
+        {
+          "name": "stopHostedServer",
+          "line": 20309
+        },
+        {
+          "name": "refreshServerListUI",
+          "line": 20366
+        },
+        {
+          "name": "flushLocalPlayerNetState",
+          "line": 20568
+        },
+        {
+          "name": "flushHostZombieSync",
+          "line": 20630
+        },
+        {
+          "name": "updateRemotePlayersAndNet",
+          "line": 20724
+        },
+        {
+          "name": "renderPartyModal",
+          "line": 20958
+        },
+        {
+          "name": "updateSquadHUD",
+          "line": 21008
+        },
+        {
+          "name": "alertZombiesBySound",
+          "line": 21027
+        },
+        {
+          "name": "updateZombies",
+          "line": 21038
+        },
+        {
+          "name": "updateHealthBarUI",
+          "line": 21690
+        },
+        {
+          "name": "damageLocalPlayer",
+          "line": 21780
+        },
+        {
+          "name": "toggleDoor",
+          "line": 21867
+        },
+        {
+          "name": "setInteractPromptState",
+          "line": 21887
+        },
+        {
+          "name": "checkContextualInteraction",
+          "line": 21905
+        },
+        {
+          "name": "executeInteraction",
+          "line": 22043
+        },
+        {
+          "name": "showToast",
+          "line": 22058
+        },
+        {
+          "name": "updateWeaponHUD",
+          "line": 22066
+        },
+        {
+          "name": "adjustMinimapZoom",
+          "line": 22121
+        },
+        {
+          "name": "getNearestRoadNameForHUD",
+          "line": 22127
+        },
+        {
+          "name": "updateMinimapHUD",
+          "line": 22176
+        },
+        {
+          "name": "getCurrentMapRoads",
+          "line": 22639
+        },
+        {
+          "name": "ensureRoadGraphForCurrentWorld",
+          "line": 22645
+        },
+        {
+          "name": "getActiveTargetMarker",
+          "line": 22656
+        },
+        {
+          "name": "syncFullMapRouteButtonUI",
+          "line": 22665
+        },
+        {
+          "name": "recomputeActiveVehicleRoute",
+          "line": 22673
+        },
+        {
+          "name": "onPlayerEnterVehicleRoute",
+          "line": 22708
+        },
+        {
+          "name": "getFullMapTransform",
+          "line": 22720
+        },
+        {
+          "name": "adjustFullMapZoom",
+          "line": 22734
+        },
+        {
+          "name": "placeTacticalMarker",
+          "line": 22754
+        },
+        {
+          "name": "removeNearestTacticalMarker",
+          "line": 22784
+        },
+        {
+          "name": "renderFullMap",
+          "line": 22815
+        },
+        {
+          "name": "updateDebugOverlay",
+          "line": 23169
+        },
+        {
+          "name": "updateWorldFXAndHUD",
+          "line": 23224
+        },
+        {
+          "name": "toggleInventoryModal",
+          "line": 23531
+        },
+        {
+          "name": "togglePartyModal",
+          "line": 23551
+        },
+        {
+          "name": "toggleFullMapModal",
+          "line": 23571
+        },
+        {
+          "name": "isActionDown",
+          "line": 23601
+        },
+        {
+          "name": "setActiveLobbyTab",
+          "line": 24004
+        },
+        {
+          "name": "getSpawnWorldSpanMeters",
+          "line": 24109
+        },
+        {
+          "name": "getSpawnNonAllyPositions",
+          "line": 24116
+        },
+        {
+          "name": "getSpawnMapTransform",
+          "line": 24127
+        },
+        {
+          "name": "selectSpawnCoords",
+          "line": 24141
+        },
+        {
+          "name": "updateSpawnSidebarUI",
+          "line": 24213
+        },
+        {
+          "name": "rebuildSpawnRegionListUI",
+          "line": 24246
+        },
+        {
+          "name": "renderSpawnMap",
+          "line": 24296
+        },
+        {
+          "name": "rebuildSpawnCharacterGridUI",
+          "line": 24505
+        },
+        {
+          "name": "populateArenaLoadoutSelectors",
+          "line": 24536
+        },
+        {
+          "name": "applyArenaLoadoutToLocalPlayer",
+          "line": 24575
+        },
+        {
+          "name": "openSpawnModal",
+          "line": 24614
+        },
+        {
+          "name": "closeSpawnModal",
+          "line": 24666
+        },
+        {
+          "name": "confirmSelectedSpawnAndEnter",
+          "line": 24677
+        },
+        {
+          "name": "broadcastEnvSync",
+          "line": 25236
+        },
+        {
+          "name": "broadcastRulesSync",
+          "line": 25249
+        },
+        {
+          "name": "syncInfiniteModeButtons",
+          "line": 25486
+        },
+        {
+          "name": "handleToggleInfiniteMode",
+          "line": 25506
+        },
+        {
+          "name": "runOsmPlaceSearch",
+          "line": 25633
+        },
+        {
+          "name": "updateNetBadgeHUD",
+          "line": 25764
+        },
+        {
+          "name": "updateNetDebugOverlay",
+          "line": 25782
+        },
+        {
+          "name": "applyHudSettings",
+          "line": 25818
+        },
+        {
+          "name": "applyAccessSettings",
+          "line": 25841
+        },
+        {
+          "name": "applyMultiplayerSettings",
+          "line": 25849
+        },
+        {
+          "name": "renderKeybindList",
+          "line": 25909
+        },
+        {
+          "name": "setCfgToggleVisual",
+          "line": 25934
+        },
+        {
+          "name": "syncSettingsUIFromState",
+          "line": 25940
+        },
+        {
+          "name": "applyAllSettings",
+          "line": 26023
+        },
+        {
+          "name": "initSettingsUI",
+          "line": 26036
+        },
+        {
+          "name": "scheduleNextFrame",
+          "line": 26967
+        },
+        {
+          "name": "animate",
+          "line": 26979
+        }
+      ]
+    },
+    {
+      "path": "public/js/logic/arena-mode.js",
+      "lines": 271,
+      "sizeKb": 11.8,
+      "owner": "world-architect",
+      "budgetStatus": "OK",
+      "exports": [
+        {
+          "name": "generateArenaLayout",
+          "line": 11
+        },
+        {
+          "name": "selectBestArenaSpawn",
+          "line": 242
+        }
+      ]
+    },
+    {
+      "path": "public/js/logic/combat-ballistics.js",
+      "lines": 1048,
+      "sizeKb": 35.5,
+      "owner": "combat-ballistics",
+      "budgetStatus": "OK",
+      "exports": [
+        {
+          "name": "PVP_CONFIG",
+          "line": 6
+        },
+        {
+          "name": "VEHICLE_SHOOTING",
+          "line": 12
+        },
+        {
+          "name": "clampVehicleAimAngles",
+          "line": 36
+        },
+        {
+          "name": "stepSpringRecoil",
+          "line": 70
+        },
+        {
+          "name": "selectContextualDeathStyle",
+          "line": 101
+        },
+        {
+          "name": "computeBallisticDrop",
+          "line": 117
+        },
+        {
+          "name": "computeScopePupilMetrics",
+          "line": 135
+        },
+        {
+          "name": "collectGridCellsAlongRay",
+          "line": 215
+        },
+        {
+          "name": "classifyCoverMaterial",
+          "line": 280
+        },
+        {
+          "name": "computePenetrationStep",
+          "line": 300
+        },
+        {
+          "name": "REQUIRED_RIG_BONES",
+          "line": 378
+        },
+        {
+          "name": "validateRigBoneMap",
+          "line": 396
+        },
+        {
+          "name": "intersectSegmentSphere",
+          "line": 423
+        },
+        {
+          "name": "intersectSegmentCapsule",
+          "line": 482
+        },
+        {
+          "name": "toCoarseHitZone",
+          "line": 597
+        },
+        {
+          "name": "buildHumanoidHitboxCapsules",
+          "line": 626
+        },
+        {
+          "name": "resolveSegmentHitboxes",
+          "line": 712
+        },
+        {
+          "name": "evaluateBallisticPointAtDist",
+          "line": 746
+        },
+        {
+          "name": "computeBallisticTrajectorySegments",
+          "line": 765
+        },
+        {
+          "name": "ARMOR_CATALOG",
+          "line": 810
+        },
+        {
+          "name": "getArmorDef",
+          "line": 897
+        },
+        {
+          "name": "normalizeArmorZone",
+          "line": 902
+        },
+        {
+          "name": "getArmorPiercingBypass",
+          "line": 912
+        },
+        {
+          "name": "computeArmorDamage",
+          "line": 931
+        },
+        {
+          "name": "computeArmorWeightEffects",
+          "line": 1033
+        }
+      ]
+    },
+    {
+      "path": "public/js/logic/multiplayer-authority.js",
+      "lines": 431,
+      "sizeKb": 14.5,
+      "owner": "multiplayer-sync",
+      "budgetStatus": "OK",
+      "exports": [
+        {
+          "name": "createHostPvpAuthority",
+          "line": 11
+        },
+        {
+          "name": "createLagCompensationBuffer",
+          "line": 187
+        },
+        {
+          "name": "createLootRespawnManager",
+          "line": 252
+        },
+        {
+          "name": "applyAuthoritativePvpDamage",
+          "line": 393
+        }
+      ]
+    },
+    {
+      "path": "public/js/logic/vehicles-audio.js",
+      "lines": 1102,
+      "sizeKb": 38.2,
+      "owner": "renderer-perf",
+      "budgetStatus": "OK",
+      "exports": [
+        {
+          "name": "VEHICLE_CAR_SEAT_OFFSETS",
+          "line": 12
+        },
+        {
+          "name": "VEHICLE_MOTO_SEAT_OFFSETS",
+          "line": 19
+        },
+        {
+          "name": "shouldShowPlayerOnMap",
+          "line": 27
+        },
+        {
+          "name": "getVehicleSeatsList",
+          "line": 32
+        },
+        {
+          "name": "getVehicleSeatMeta",
+          "line": 36
+        },
+        {
+          "name": "getVehiclePhysicsSpec",
+          "line": 42
+        },
+        {
+          "name": "stepVehicleLongitudinalSpeed",
+          "line": 95
+        },
+        {
+          "name": "computeVehicleGroundAlignment",
+          "line": 135
+        },
+        {
+          "name": "computeVehicleColliderBounds",
+          "line": 157
+        },
+        {
+          "name": "selectNightStreetLamps",
+          "line": 176
+        },
+        {
+          "name": "buildRoadGraph",
+          "line": 244
+        },
+        {
+          "name": "computeRoadRoute",
+          "line": 391
+        },
+        {
+          "name": "computeSpatialAudioParams",
+          "line": 564
+        },
+        {
+          "name": "computeVehicleEngineProfile",
+          "line": 659
+        },
+        {
+          "name": "mergeAndPrioritizeRoads",
+          "line": 760
+        },
+        {
+          "name": "synthesizeCondoAccessRoads",
+          "line": 785
+        },
+        {
+          "name": "sweptVehicleContact",
+          "line": 1082
+        }
+      ]
+    },
+    {
+      "path": "public/js/logic/world-chunks.js",
+      "lines": 1138,
+      "sizeKb": 42.6,
+      "owner": "world-architect",
+      "budgetStatus": "OK",
+      "exports": [
+        {
+          "name": "WORLD_SIZE_PRESETS",
+          "line": 17
+        },
+        {
+          "name": "KNOX_REGION_CATALOG",
+          "line": 23
+        },
+        {
+          "name": "hashInt32",
+          "line": 38
+        },
+        {
+          "name": "createDeterministicRng",
+          "line": 48
+        },
+        {
+          "name": "worldToChunk",
+          "line": 59
+        },
+        {
+          "name": "chunkKey",
+          "line": 66
+        },
+        {
+          "name": "isWithinAOI",
+          "line": 70
+        },
+        {
+          "name": "generateWorldMacroMap",
+          "line": 104
+        },
+        {
+          "name": "sampleMacroTerrain",
+          "line": 248
+        },
+        {
+          "name": "generateChunkBlueprint",
+          "line": 318
+        },
+        {
+          "name": "validateSpawnPoint",
+          "line": 506
+        },
+        {
+          "name": "FILL_RULES",
+          "line": 572
+        },
+        {
+          "name": "POI_MERGE",
+          "line": 580
+        },
+        {
+          "name": "mergeNearbyMedicalPois",
+          "line": 630
+        },
+        {
+          "name": "synthesizeStreetOnlyBuildings",
+          "line": 757
+        },
+        {
+          "name": "computeStairwellSlabLayout",
+          "line": 951
+        },
+        {
+          "name": "computeEntitySupportedFloorY",
+          "line": 1051
+        },
+        {
+          "name": "computePitchedRoofStepColliders",
+          "line": 1080
+        }
+      ]
+    },
+    {
+      "path": "public/js/logic/zombie-ai.js",
+      "lines": 537,
+      "sizeKb": 18.7,
+      "owner": "renderer-perf",
+      "budgetStatus": "OK",
+      "exports": [
+        {
+          "name": "classifyZombieObstacleAtPoint",
+          "line": 17
+        },
+        {
+          "name": "hasZombieLineOfSight",
+          "line": 60
+        },
+        {
+          "name": "findZombieTacticalPath",
+          "line": 97
+        },
+        {
+          "name": "selectZombieAnimState",
+          "line": 317
+        },
+        {
+          "name": "packSpatialCellKey",
+          "line": 364
+        },
+        {
+          "name": "computeZombieUpdatePolicy",
+          "line": 374
+        },
+        {
+          "name": "selectZombieVerticalWaypoint",
+          "line": 469
+        }
+      ]
+    },
+    {
+      "path": "public/js/data/game-config.js",
+      "lines": 363,
+      "sizeKb": 14.4,
+      "owner": "ui-hud-ux",
+      "budgetStatus": "OK",
+      "exports": [
+        {
+          "name": "CONFIG",
+          "line": 4
+        },
+        {
+          "name": "BALANCE",
+          "line": 51
+        },
+        {
+          "name": "ZOMBIE_TYPES",
+          "line": 92
+        },
+        {
+          "name": "DEFAULT_SETTINGS",
+          "line": 103
+        },
+        {
+          "name": "GRAPHICS_PRESETS",
+          "line": 205
+        },
+        {
+          "name": "FP_ARM_PALETTES",
+          "line": 276
+        },
+        {
+          "name": "DRIVABLE_CAR_STYLES",
+          "line": 290
+        },
+        {
+          "name": "SKY_PRESETS",
+          "line": 299
+        },
+        {
+          "name": "TOD_KEYFRAMES",
+          "line": 344
+        },
+        {
+          "name": "MAP_PIN_STYLES",
+          "line": 357
+        }
+      ]
+    },
+    {
+      "path": "public/js/data/weapons-catalog.js",
+      "lines": 229,
+      "sizeKb": 18.4,
+      "owner": "combat-ballistics",
+      "budgetStatus": "OK",
+      "exports": [
+        {
+          "name": "WEAPONS_BASE_URL",
+          "line": 4
+        },
+        {
+          "name": "ATTACHMENTS_DB",
+          "line": 6
+        },
+        {
+          "name": "AMMO_TYPES",
+          "line": 22
+        },
+        {
+          "name": "DEFAULT_MELEE_WEAPON",
+          "line": 34
+        },
+        {
+          "name": "WEAPON_DEFS",
+          "line": 36
+        }
+      ]
+    },
+    {
+      "path": "public/js/systems/sound-engine.js",
+      "lines": 1247,
+      "sizeKb": 55.5,
+      "owner": "renderer-perf",
+      "budgetStatus": "OK",
+      "exports": [
+        {
+          "name": "SoundEngine",
+          "line": 7
+        }
+      ]
+    },
+    {
+      "path": "tests/architecture-agents.test.mjs",
+      "lines": 93,
+      "sizeKb": 4.5,
+      "owner": "qa-verifier",
+      "budgetStatus": "OK"
+    },
+    {
+      "path": "tests/knox-persistence.test.mjs",
+      "lines": 433,
+      "sizeKb": 16,
+      "owner": "qa-verifier",
+      "budgetStatus": "OK"
+    },
+    {
+      "path": "tests/server-security.test.mjs",
+      "lines": 112,
+      "sizeKb": 4.6,
+      "owner": "qa-verifier",
+      "budgetStatus": "OK"
+    },
+    {
+      "path": "tests/tactical-logic.test.mjs",
+      "lines": 1246,
+      "sizeKb": 57.6,
+      "owner": "qa-verifier",
+      "budgetStatus": "OK"
+    }
+  ]
+}
